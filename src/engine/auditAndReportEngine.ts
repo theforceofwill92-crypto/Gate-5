@@ -1,0 +1,1264 @@
+/**
+ * Turf & Track Commissioner — Governance, QA Audit & Season Report Engine
+ * Pure TypeScript logic providing:
+ *   1. Save-state schema migration, orphan-reference repair, and numeric clamping
+ *      emitting DiagnosticCheckResult[] across all Prompts 1–10+ collections.
+ *   2. RulebookPolicy strictness management & soft-clamped economic modifiers.
+ *   3. End-of-season four-pillar grading & Board Confidence tenure evaluation.
+ */
+
+import type { WeeklyFinancialReport } from './economyEngine';
+import {
+  createDefaultWageringCaps,
+  createStarterBroadcastPartners,
+  createStarterIntegrityData,
+  createStarterPostTimeSlots,
+} from './integrityMediaEngine';
+import {
+  createStarterShipments,
+  createStarterSyndicates,
+  createStarterVetRecords,
+} from './operationsEngine';
+import {
+  computeAftercareWelfareModifier,
+  createRivalCommissionerBenchmarks,
+  createStarterAftercareEndowment,
+  createStarterSanctuaries,
+  ENDOWMENT_ANNUAL_YIELD_RATE,
+} from './aftercareAlmanacEngine';
+import {
+  createStarterApprentices,
+  resolveBugTierFromWins,
+} from './academyCapitalEngine';
+import { generateYearlingAuctionCatalog } from './auctionPromoterEngine';
+import type {
+  AftercareEndowmentState,
+  AftercarePlacement,
+  RivalCommissionerBenchmark,
+  SanctuaryFacility,
+} from '../types/aftercareAndAlmanac';
+import type {
+  ApprenticeProfile,
+  TrackCapitalProject,
+} from '../types/academyAndCapital';
+import {
+  createStarterPrepSeries,
+  createStarterRetainers,
+  recomputePrepStandings,
+} from './prepRetainerEngine';
+import {
+  createStarterTrackRecords,
+  createStarterTripleCrownLedger,
+  generateOffSeasonRenewalTalks,
+} from './renewalsRecordsEngine';
+import type {
+  AuctionBidEvent,
+  AuctionLot,
+  CustomMatchEvent,
+} from '../types/auctionAndPromoter';
+import type {
+  QuarantineShipment,
+  SyndicateFaction,
+  VetInspectionRecord,
+} from '../types/expansion';
+import type {
+  AuditPillar,
+  DiagnosticCheckResult,
+  LetterGrade,
+  PillarScore,
+  PolicyCategory,
+  PolicyStrictness,
+  RulebookAggregateModifiers,
+  RulebookPolicy,
+  SeasonReportCard,
+  TenureStatus,
+} from '../types/governanceAudit';
+import type {
+  BroadcastPartner,
+  IntegrityCase,
+  OddsDriftAlert,
+  PostTimeSlot,
+  WageringCapRule,
+} from '../types/integrityAndMedia';
+import type {
+  Discipline,
+  Horse,
+  HumanActor,
+  Racecourse,
+  ScheduledRace,
+} from '../types/racing';
+import type {
+  MountSwitchEvent,
+  PrepStandingRow,
+  PrepTrailSeries,
+  RetainerContract,
+} from '../types/prepAndRetainers';
+import type {
+  MediaRenewalTalk,
+  TrackRecordEntry,
+  TripleCrownLedgerEntry,
+} from '../types/renewalsAndRecords';
+
+export const POLICY_CATEGORY_LABELS: Record<PolicyCategory, string> = {
+  MEDICATION: 'Therapeutic Medication',
+  WHIP_AND_CROP: 'Whip & Riding Crop',
+  VET_SCRATCH: 'Pre-Race Veterinary Scratch',
+  CAW_WAGERING: 'CAW & Computer Wagering',
+  QUARANTINE: 'International Biosecurity',
+};
+
+export const POLICY_CATEGORY_DESCRIPTIONS: Record<PolicyCategory, string> = {
+  MEDICATION: 'Threshold limits for race-day anti-bleeders, NSAIDs, and post-race lab clearances.',
+  WHIP_AND_CROP: 'Cushioned-crop strike limits, enforcement fines, and stretch disqualification triggers.',
+  VET_SCRATCH: 'Independent regulatory vet authority to mandate withdrawals on lameness flags.',
+  CAW_WAGERING: 'Computer-assisted wagering throttling, batch-feed cutoffs, and retail pool protection.',
+  QUARANTINE: 'Arrival isolation windows, blood-panel gating, and airlift transit monitoring.',
+};
+
+export const STRICTNESS_LABELS: Record<PolicyStrictness, string> = {
+  LENIENT: 'Lenient',
+  STANDARD: 'Standard',
+  STRICT: 'Strict',
+};
+
+export const PILLAR_LABELS: Record<AuditPillar, string> = {
+  INTEGRITY: 'Integrity & Surveillance',
+  EQUINE_WELFARE: 'Equine Welfare',
+  HANDLE_GROWTH: 'Handle Growth',
+  BROADCAST_REACH: 'Broadcast Reach',
+};
+
+export const TENURE_STATUS_LABELS: Record<TenureStatus, string> = {
+  RETAINED: 'Retained by Board',
+  ON_PROBATION: 'On Probation',
+  DISMISSED: 'Dismissed (Vote of No Confidence)',
+};
+
+interface PolicyProfile {
+  welfareModifier: number;
+  handleModifier: number;
+  publicTrustModifier: number;
+  syndicateSatisfactionModifier: number;
+}
+
+const POLICY_MATRIX: Record<PolicyCategory, Record<PolicyStrictness, PolicyProfile>> = {
+  MEDICATION: {
+    LENIENT: { welfareModifier: -4, handleModifier: 0.03, publicTrustModifier: -4, syndicateSatisfactionModifier: 5 },
+    STANDARD: { welfareModifier: 0, handleModifier: 0, publicTrustModifier: 0, syndicateSatisfactionModifier: 0 },
+    STRICT: { welfareModifier: 6, handleModifier: -0.025, publicTrustModifier: 5, syndicateSatisfactionModifier: -4 },
+  },
+  WHIP_AND_CROP: {
+    LENIENT: { welfareModifier: -3, handleModifier: 0.02, publicTrustModifier: -3, syndicateSatisfactionModifier: 3 },
+    STANDARD: { welfareModifier: 1, handleModifier: 0, publicTrustModifier: 1, syndicateSatisfactionModifier: 0 },
+    STRICT: { welfareModifier: 5, handleModifier: -0.015, publicTrustModifier: 6, syndicateSatisfactionModifier: -3 },
+  },
+  VET_SCRATCH: {
+    LENIENT: { welfareModifier: -5, handleModifier: 0.035, publicTrustModifier: -4, syndicateSatisfactionModifier: 4 },
+    STANDARD: { welfareModifier: 1, handleModifier: 0, publicTrustModifier: 1, syndicateSatisfactionModifier: 0 },
+    STRICT: { welfareModifier: 7, handleModifier: -0.03, publicTrustModifier: 5, syndicateSatisfactionModifier: -5 },
+  },
+  CAW_WAGERING: {
+    LENIENT: { welfareModifier: 0, handleModifier: 0.045, publicTrustModifier: -4, syndicateSatisfactionModifier: 2 },
+    STANDARD: { welfareModifier: 0, handleModifier: 0, publicTrustModifier: 1, syndicateSatisfactionModifier: 0 },
+    STRICT: { welfareModifier: 0, handleModifier: -0.035, publicTrustModifier: 6, syndicateSatisfactionModifier: -2 },
+  },
+  QUARANTINE: {
+    LENIENT: { welfareModifier: -3, handleModifier: 0.025, publicTrustModifier: -2, syndicateSatisfactionModifier: 4 },
+    STANDARD: { welfareModifier: 1, handleModifier: 0, publicTrustModifier: 1, syndicateSatisfactionModifier: 0 },
+    STRICT: { welfareModifier: 5, handleModifier: -0.02, publicTrustModifier: 3, syndicateSatisfactionModifier: -4 },
+  },
+};
+
+const POLICY_DEFINITIONS: { id: string; category: PolicyCategory; title: string }[] = [
+  { id: 'pol_medication', category: 'MEDICATION', title: 'Race-Day Medication Charter' },
+  { id: 'pol_whip_crop', category: 'WHIP_AND_CROP', title: 'Cushioned Crop Strike Cap' },
+  { id: 'pol_vet_scratch', category: 'VET_SCRATCH', title: 'Mandatory Vet Scratch Protocol' },
+  { id: 'pol_caw_wagering', category: 'CAW_WAGERING', title: 'CAW Pool Access & Cutoff Rule' },
+  { id: 'pol_quarantine', category: 'QUARANTINE', title: 'Biosecure Quarantine Mandate' },
+];
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+function safeNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function round3(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** Seeds all 5 core Stewards' Rulebook policies at STANDARD strictness. */
+export function createStarterRulebookPolicies(seasonYear: number): RulebookPolicy[] {
+  return POLICY_DEFINITIONS.map((def) => {
+    const profile = POLICY_MATRIX[def.category].STANDARD;
+    return {
+      id: def.id,
+      category: def.category,
+      title: def.title,
+      strictness: 'STANDARD',
+      welfareModifier: profile.welfareModifier,
+      handleModifier: profile.handleModifier,
+      publicTrustModifier: profile.publicTrustModifier,
+      syndicateSatisfactionModifier: profile.syndicateSatisfactionModifier,
+      lastAmendedSeason: seasonYear,
+    };
+  });
+}
+
+export function getPolicyProfile(
+  category: PolicyCategory,
+  strictness: PolicyStrictness
+): PolicyProfile {
+  return POLICY_MATRIX[category][strictness];
+}
+
+/** Returns updated policies plus exact preview deltas when amending strictness. */
+export function amendRulebookPolicy(params: {
+  policies: RulebookPolicy[];
+  policyId: string;
+  strictness: PolicyStrictness;
+  seasonYear: number;
+}): {
+  policies: RulebookPolicy[];
+  updatedPolicy: RulebookPolicy | null;
+  welfareDelta: number;
+  publicTrustDelta: number;
+  syndicateDelta: number;
+  handleDeltaPct: number;
+} {
+  const { policies, policyId, strictness, seasonYear } = params;
+  const existing = policies.find((p) => p.id === policyId);
+  if (!existing || existing.strictness === strictness) {
+    return {
+      policies,
+      updatedPolicy: null,
+      welfareDelta: 0,
+      publicTrustDelta: 0,
+      syndicateDelta: 0,
+      handleDeltaPct: 0,
+    };
+  }
+
+  const nextProfile = getPolicyProfile(existing.category, strictness);
+  const updatedPolicy: RulebookPolicy = {
+    ...existing,
+    strictness,
+    welfareModifier: nextProfile.welfareModifier,
+    handleModifier: nextProfile.handleModifier,
+    publicTrustModifier: nextProfile.publicTrustModifier,
+    syndicateSatisfactionModifier: nextProfile.syndicateSatisfactionModifier,
+    lastAmendedSeason: seasonYear,
+  };
+
+  return {
+    policies: policies.map((p) => (p.id === policyId ? updatedPolicy : p)),
+    updatedPolicy,
+    welfareDelta: updatedPolicy.welfareModifier - existing.welfareModifier,
+    publicTrustDelta: updatedPolicy.publicTrustModifier - existing.publicTrustModifier,
+    syndicateDelta:
+      updatedPolicy.syndicateSatisfactionModifier - existing.syndicateSatisfactionModifier,
+    handleDeltaPct: round3((updatedPolicy.handleModifier - existing.handleModifier) * 100),
+  };
+}
+
+/**
+ * Computes soft-clamped aggregate modifiers across all RulebookPolicy rows so stacked
+ * strict or lenient amendments can never produce NaN, negative takeout, or zero handle.
+ */
+export function computeAggregateRulebookModifiers(
+  policies?: RulebookPolicy[]
+): RulebookAggregateModifiers {
+  if (!Array.isArray(policies) || policies.length === 0) {
+    return {
+      handleMultiplier: 1.0,
+      takeoutShift: 0,
+      regulatoryCostMultiplier: 1.0,
+      netWelfareModifier: 0,
+      netPublicTrustModifier: 0,
+      netSyndicateModifier: 0,
+    };
+  }
+
+  let handleSum = 0;
+  let welfareSum = 0;
+  let trustSum = 0;
+  let syndicateSum = 0;
+  let strictCount = 0;
+  let lenientCount = 0;
+
+  for (const policy of policies) {
+    handleSum += safeNumber(policy.handleModifier, 0);
+    welfareSum += safeNumber(policy.welfareModifier, 0);
+    trustSum += safeNumber(policy.publicTrustModifier, 0);
+    syndicateSum += safeNumber(policy.syndicateSatisfactionModifier, 0);
+    if (policy.strictness === 'STRICT') strictCount += 1;
+    if (policy.strictness === 'LENIENT') lenientCount += 1;
+  }
+
+  // Soft floor/ceiling protects against stacked extreme settings.
+  const handleMultiplier = round3(clamp(1 + handleSum, 0.78, 1.18));
+  const takeoutShift = round3(clamp((lenientCount - strictCount) * 0.0025, -0.025, 0.025));
+  const regulatoryCostMultiplier = round3(
+    clamp(1 + (strictCount - lenientCount) * 0.05, 0.85, 1.3)
+  );
+
+  return {
+    handleMultiplier,
+    takeoutShift,
+    regulatoryCostMultiplier,
+    netWelfareModifier: Math.round(clamp(welfareSum, -18, 28)),
+    netPublicTrustModifier: Math.round(clamp(trustSum, -18, 28)),
+    netSyndicateModifier: Math.round(clamp(syndicateSum, -20, 18)),
+  };
+}
+
+export function scoreToLetterGrade(score: number): LetterGrade {
+  const s = clamp(score, 0, 100);
+  if (s >= 94) return 'A+';
+  if (s >= 86) return 'A';
+  if (s >= 78) return 'B+';
+  if (s >= 70) return 'B';
+  if (s >= 60) return 'C';
+  if (s >= 50) return 'D';
+  return 'F';
+}
+
+export interface GenerateReportCardInput {
+  seasonYear: number;
+  publicTrust: number;
+  horseWelfareRating: number;
+  integrityCases: IntegrityCase[];
+  oddsAlerts: OddsDriftAlert[];
+  vetRecords: VetInspectionRecord[];
+  financialHistory: WeeklyFinancialReport[];
+  broadcastPartners: BroadcastPartner[];
+  postTimeSlots: PostTimeSlot[];
+  trackRecords: TrackRecordEntry[];
+  tripleCrownLedger: TripleCrownLedgerEntry[];
+  syndicates: SyndicateFaction[];
+  rulebookPolicies: RulebookPolicy[];
+  priorReportCard?: SeasonReportCard | null;
+  aftercarePlacements?: AftercarePlacement[];
+  sanctuaries?: SanctuaryFacility[];
+}
+
+/** Computes a complete SeasonReportCard evaluating all 4 governance pillars. */
+export function generateSeasonReportCard(input: GenerateReportCardInput): SeasonReportCard {
+  const {
+    seasonYear,
+    publicTrust,
+    horseWelfareRating,
+    integrityCases,
+    oddsAlerts,
+    vetRecords,
+    financialHistory,
+    broadcastPartners,
+    postTimeSlots,
+    trackRecords,
+    tripleCrownLedger,
+    syndicates,
+    rulebookPolicies,
+    priorReportCard,
+  } = input;
+
+  const priorPillarMap = new Map<AuditPillar, number>(
+    (priorReportCard?.pillars ?? []).map((p) => [p.pillar, p.score])
+  );
+
+  // 1. INTEGRITY pillar
+  const sanctionedCases = integrityCases.filter((c) => c.status === 'SANCTIONED').length;
+  const openCases = integrityCases.filter((c) => c.status === 'INVESTIGATING').length;
+  const openAlerts = oddsAlerts.filter((a) => a.status === 'OPEN').length;
+  const cawPolicy = rulebookPolicies.find((p) => p.category === 'CAW_WAGERING');
+  const integrityPolicyBonus =
+    cawPolicy?.strictness === 'STRICT' ? 6 : cawPolicy?.strictness === 'LENIENT' ? -5 : 0;
+  const integrityScore = Math.round(
+    clamp(
+      publicTrust * 0.65 +
+        35 +
+        sanctionedCases * 4 -
+        openCases * 8 -
+        openAlerts * 2.5 +
+        integrityPolicyBonus,
+      15,
+      100
+    )
+  );
+
+  // 2. EQUINE_WELFARE pillar
+  const mandatoryVetScratches = vetRecords.filter((r) => r.ruling === 'SCRATCH_MANDATORY').length;
+  const waiversIssued = vetRecords.filter((r) => r.ruling === 'GRANT_WAIVER').length;
+  const policyMods = computeAggregateRulebookModifiers(rulebookPolicies);
+  const aftercareMod = computeAftercareWelfareModifier(
+    input.aftercarePlacements,
+    input.sanctuaries
+  );
+  const welfareScore = Math.round(
+    clamp(
+      horseWelfareRating * 0.78 +
+        18 +
+        mandatoryVetScratches * 3 -
+        waiversIssued * 5 +
+        policyMods.netWelfareModifier * 0.45 +
+        aftercareMod.welfareDelta,
+      15,
+      100
+    )
+  );
+
+  // 3. HANDLE_GROWTH pillar
+  const seasonReports = financialHistory.filter((r) => r.seasonYear === seasonYear);
+  const activeReports = seasonReports.length > 0 ? seasonReports : financialHistory.slice(0, 12);
+  const netTreasuryDelta = Math.round(
+    activeReports.reduce((sum, r) => sum + safeNumber(r.netCashflow, 0), 0)
+  );
+  const totalHandle = activeReports.reduce((sum, r) => sum + safeNumber(r.totalHandle, 0), 0);
+  const avgWeeklyHandle = activeReports.length > 0 ? totalHandle / activeReports.length : 12_000_000;
+  const handleScore = Math.round(
+    clamp(
+      54 +
+        ((avgWeeklyHandle - 12_000_000) / 14_000_000) * 32 +
+        (netTreasuryDelta >= 0 ? 12 : -10) +
+        (policyMods.handleMultiplier - 1) * 45,
+      18,
+      100
+    )
+  );
+
+  // 4. BROADCAST_REACH pillar
+  const avgRatingMultiplier =
+    postTimeSlots.length > 0
+      ? postTimeSlots.reduce((sum, s) => sum + safeNumber(s.ratingMultiplier, 1), 0) /
+        postTimeSlots.length
+      : 1.0;
+  const avgPartnerSat =
+    broadcastPartners.length > 0
+      ? broadcastPartners.reduce((sum, p) => sum + safeNumber(p.satisfaction, 70), 0) /
+        broadcastPartners.length
+      : 70;
+  const totalClashes = postTimeSlots.reduce((sum, s) => sum + safeNumber(s.overlapClashCount, 0), 0);
+  const broadcastScore = Math.round(
+    clamp(
+      avgPartnerSat * 0.45 +
+        clamp(avgRatingMultiplier * 48, 25, 62) -
+        Math.min(18, totalClashes * 2.5),
+      18,
+      100
+    )
+  );
+
+  const delta = (pillar: AuditPillar, score: number): number => {
+    const prev = priorPillarMap.get(pillar);
+    return typeof prev === 'number' ? Math.round(score - prev) : 0;
+  };
+
+  const pillars: PillarScore[] = [
+    {
+      pillar: 'INTEGRITY',
+      score: integrityScore,
+      letterGrade: scoreToLetterGrade(integrityScore),
+      deltaFromPriorSeason: delta('INTEGRITY', integrityScore),
+      summaryNote: `${sanctionedCases} sanctioned, ${openCases} open case(s), ${openAlerts} open drift alert(s).`,
+    },
+    {
+      pillar: 'EQUINE_WELFARE',
+      score: welfareScore,
+      letterGrade: scoreToLetterGrade(welfareScore),
+      deltaFromPriorSeason: delta('EQUINE_WELFARE', welfareScore),
+      summaryNote: `Welfare ${Math.round(horseWelfareRating)}/100 · ${mandatoryVetScratches} mandatory scratch(es), ${waiversIssued} waiver(s).`,
+    },
+    {
+      pillar: 'HANDLE_GROWTH',
+      score: handleScore,
+      letterGrade: scoreToLetterGrade(handleScore),
+      deltaFromPriorSeason: delta('HANDLE_GROWTH', handleScore),
+      summaryNote: `Avg weekly handle $${(avgWeeklyHandle / 1_000_000).toFixed(2)}M · policy mult ${policyMods.handleMultiplier.toFixed(2)}x.`,
+    },
+    {
+      pillar: 'BROADCAST_REACH',
+      score: broadcastScore,
+      letterGrade: scoreToLetterGrade(broadcastScore),
+      deltaFromPriorSeason: delta('BROADCAST_REACH', broadcastScore),
+      summaryNote: `Avg rating ${avgRatingMultiplier.toFixed(2)}x · partner sentiment ${Math.round(avgPartnerSat)}% · ${totalClashes} clash(es).`,
+    },
+  ];
+
+  const avgPillarScore =
+    pillars.reduce((sum, p) => sum + p.score, 0) / Math.max(1, pillars.length);
+  const avgSyndicateSat =
+    syndicates.length > 0
+      ? syndicates.reduce((sum, s) => sum + safeNumber(s.satisfaction, 70), 0) / syndicates.length
+      : 70;
+  const boardConfidence = Math.round(
+    clamp(
+      avgPillarScore * 0.65 +
+        avgSyndicateSat * 0.25 +
+        (netTreasuryDelta >= 0 ? 8 : -6),
+      0,
+      100
+    )
+  );
+  const tenureStatus: TenureStatus =
+    boardConfidence >= 62 ? 'RETAINED' : boardConfidence >= 42 ? 'ON_PROBATION' : 'DISMISSED';
+
+  const recordsBrokenCount = trackRecords.filter((r) => r.seasonYear === seasonYear).length;
+  const tripleCrownWinnersCount = tripleCrownLedger.filter(
+    (e) => e.seasonYear === seasonYear
+  ).length;
+
+  return {
+    seasonYear,
+    overallGrade: scoreToLetterGrade(avgPillarScore),
+    pillars,
+    netTreasuryDelta,
+    sanctionedIntegrityCases: sanctionedCases,
+    mandatoryVetScratches,
+    recordsBrokenCount,
+    tripleCrownWinnersCount,
+    boardConfidence,
+    tenureStatus,
+  };
+}
+
+export interface AuditedStateCollections {
+  schemaVersion: number;
+  seasonYear: number;
+  currentWeek: number;
+  treasury: number;
+  publicTrust: number;
+  horseWelfareRating: number;
+  activeDisciplines: Discipline[];
+  horses: Horse[];
+  humans: HumanActor[];
+  racecourses: Racecourse[];
+  schedule: ScheduledRace[];
+  shipments: QuarantineShipment[];
+  syndicates: SyndicateFaction[];
+  vetRecords: VetInspectionRecord[];
+  waiverHorseIds: string[];
+  oddsAlerts: OddsDriftAlert[];
+  wageringCaps: WageringCapRule[];
+  integrityCases: IntegrityCase[];
+  broadcastPartners: BroadcastPartner[];
+  postTimeSlots: PostTimeSlot[];
+  renewalTalks: MediaRenewalTalk[];
+  tripleCrownLedger: TripleCrownLedgerEntry[];
+  trackRecords: TrackRecordEntry[];
+  rulebookPolicies: RulebookPolicy[];
+  seasonReports: SeasonReportCard[];
+  prepSeries: PrepTrailSeries[];
+  prepStandings: PrepStandingRow[];
+  retainers: RetainerContract[];
+  mountSwitches: MountSwitchEvent[];
+  auctionLots: AuctionLot[];
+  auctionBids: AuctionBidEvent[];
+  customMatchEvents: CustomMatchEvent[];
+  apprentices: ApprenticeProfile[];
+  capitalProjects: TrackCapitalProject[];
+  sanctuaries: SanctuaryFacility[];
+  aftercarePlacements: AftercarePlacement[];
+  aftercareEndowment: AftercareEndowmentState;
+  rivalBenchmarks: RivalCommissionerBenchmark[];
+  diagnostics: DiagnosticCheckResult[];
+}
+
+const ALL_DISCIPLINES: Discipline[] = [
+  'FLAT_TURF',
+  'FLAT_DIRT',
+  'STEEPLECHASE',
+  'HARNESS',
+  'QUARTER_HORSE',
+];
+
+/**
+ * Validates and auto-repairs a raw save object across all Prompts 1–10+ collections,
+ * clamping 0–100 metrics, backfilling missing arrays, fixing orphaned racecourseId/partnerId
+ * references, and returning a full DiagnosticCheckResult[] log.
+ */
+export function runSaveStateMigrationAndAudit(
+  parsed: unknown
+): AuditedStateCollections | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const raw = parsed as Record<string, unknown>;
+
+  if (
+    !Array.isArray(raw.horses) ||
+    !Array.isArray(raw.humans) ||
+    !Array.isArray(raw.racecourses) ||
+    !Array.isArray(raw.schedule) ||
+    raw.racecourses.length === 0
+  ) {
+    return null;
+  }
+
+  const diagnostics: DiagnosticCheckResult[] = [];
+
+  const rawSeasonYear = safeNumber(raw.seasonYear, 2026);
+  const seasonYear = Math.max(1950, Math.round(rawSeasonYear));
+  const rawWeek = safeNumber(raw.currentWeek, 1);
+  const currentWeek = Math.max(1, Math.min(48, Math.round(rawWeek)));
+  const treasury = Math.round(safeNumber(raw.treasury, 14_500_000));
+
+  const rawTrust = safeNumber(raw.publicTrust, 80);
+  const publicTrust = Math.round(clamp(rawTrust, 0, 100));
+  const rawWelfare = safeNumber(raw.horseWelfareRating, 80);
+  const horseWelfareRating = Math.round(clamp(rawWelfare, 0, 100));
+
+  const coreClamped =
+    rawTrust !== publicTrust ||
+    rawWelfare !== horseWelfareRating ||
+    rawWeek !== currentWeek ||
+    typeof raw.treasury !== 'number' ||
+    !Number.isFinite(raw.treasury);
+  diagnostics.push({
+    key: 'core_metrics',
+    label: 'Core Commissioner Metrics',
+    status: coreClamped ? 'REPAIRED' : 'OK',
+    detail: coreClamped
+      ? 'Clamped out-of-range trust/welfare/week values or replaced non-finite treasury.'
+      : `Season ${seasonYear}, Week ${currentWeek}, Trust ${publicTrust}, Welfare ${horseWelfareRating}.`,
+  });
+
+  // 1. Racecourses & Surface Telemetry
+  let courseRepairs = 0;
+  const racecourses: Racecourse[] = (raw.racecourses as Racecourse[]).map((course) => {
+    const hasRegion = Boolean(course.homeRegion);
+    const hasTelemetry = Boolean(course.telemetry);
+    if (!hasRegion || !hasTelemetry) courseRepairs += 1;
+    const baseRegion = course.homeRegion ?? (course.country === 'USA' ? 'NORTH_AMERICA' : 'EUROPE');
+    const telemetry = course.telemetry
+      ? {
+          ...course.telemetry,
+          racecourseId: course.id,
+          cushionDepthInches: clamp(safeNumber(course.telemetry.cushionDepthInches, 3.4), 1.5, 6.0),
+          moisturePercent: clamp(safeNumber(course.telemetry.moisturePercent, 16), 2, 45),
+          penetrometerReading: clamp(safeNumber(course.telemetry.penetrometerReading, 3.3), 1.2, 7.0),
+          compactionIndex: Math.round(clamp(safeNumber(course.telemetry.compactionIndex, 45), 0, 100)),
+          lastInspectedWeek: Math.max(1, Math.min(48, Math.round(safeNumber(course.telemetry.lastInspectedWeek, currentWeek)))),
+        }
+      : {
+          racecourseId: course.id,
+          cushionDepthInches: 3.4,
+          moisturePercent: 16,
+          penetrometerReading: 3.3,
+          compactionIndex: 45,
+          lastInspectedWeek: currentWeek,
+        };
+    return { ...course, homeRegion: baseRegion, telemetry };
+  });
+  const courseIds = new Set(racecourses.map((c) => c.id));
+  const fallbackCourseId = racecourses[0].id;
+  diagnostics.push({
+    key: 'racecourses',
+    label: 'Racecourses & Surface Telemetry',
+    status: courseRepairs > 0 ? 'REPAIRED' : 'OK',
+    detail:
+      courseRepairs > 0
+        ? `Backfilled missing region/telemetry fields on ${courseRepairs} venue(s).`
+        : `All ${racecourses.length} venues passed telemetry checks.`,
+  });
+
+  // 2. Horses (clamped 0–100 ratings + home/current region)
+  let horseRepairs = 0;
+  const horses: Horse[] = (raw.horses as Horse[]).map((horse) => {
+    const inferredRegion =
+      horse.discipline === 'FLAT_TURF' || horse.discipline === 'STEEPLECHASE'
+        ? 'EUROPE'
+        : 'NORTH_AMERICA';
+    const homeRegion = horse.homeRegion ?? inferredRegion;
+    const currentRegion = horse.currentRegion ?? homeRegion;
+    const nextSoundness = Math.round(clamp(safeNumber(horse.stats?.soundness, 85), 0, 100));
+    const nextSpeed = Math.round(clamp(safeNumber(horse.stats?.speed, 70), 0, 100));
+    const nextStamina = Math.round(clamp(safeNumber(horse.stats?.stamina, 70), 0, 100));
+    const nextAccel = Math.round(clamp(safeNumber(horse.stats?.acceleration, 70), 0, 100));
+    const nextHeart = Math.round(clamp(safeNumber(horse.stats?.heart, 70), 0, 100));
+    const nextJump = Math.round(clamp(safeNumber(horse.stats?.jumpingOrGait, 70), 0, 100));
+    if (
+      !horse.homeRegion ||
+      !horse.currentRegion ||
+      nextSoundness !== horse.stats?.soundness ||
+      nextSpeed !== horse.stats?.speed
+    ) {
+      horseRepairs += 1;
+    }
+    return {
+      ...horse,
+      homeRegion,
+      currentRegion,
+      earnings: Math.max(0, Math.round(safeNumber(horse.earnings, 0))),
+      stats: {
+        speed: nextSpeed,
+        stamina: nextStamina,
+        acceleration: nextAccel,
+        heart: nextHeart,
+        jumpingOrGait: nextJump,
+        soundness: nextSoundness,
+      },
+    };
+  });
+  const horseIds = new Set(horses.map((h) => h.id));
+
+  // 3. Humans (clamped skill/reputation)
+  let humanRepairs = 0;
+  const humans: HumanActor[] = (raw.humans as HumanActor[]).map((actor) => {
+    const skill = Math.round(clamp(safeNumber(actor.skill, 75), 0, 100));
+    const reputation = Math.round(clamp(safeNumber(actor.reputation, 75), 0, 100));
+    if (skill !== actor.skill || reputation !== actor.reputation) humanRepairs += 1;
+    return {
+      ...actor,
+      skill,
+      reputation,
+      suspensionWeeks: Math.max(0, Math.round(safeNumber(actor.suspensionWeeks, 0))),
+    };
+  });
+  diagnostics.push({
+    key: 'roster',
+    label: 'Horses & Licensed Humans',
+    status: horseRepairs + humanRepairs > 0 ? 'REPAIRED' : 'OK',
+    detail:
+      horseRepairs + humanRepairs > 0
+        ? `Normalized ${horseRepairs} horse(s) and ${humanRepairs} human rating(s) into 0–100 bounds.`
+        : `${horses.length} horses and ${humans.length} humans validated cleanly.`,
+  });
+
+  // 4. Schedule (orphan racecourseId repair)
+  let orphanScheduleCount = 0;
+  const schedule: ScheduledRace[] = (raw.schedule as ScheduledRace[]).map((race) => {
+    if (!courseIds.has(race.racecourseId)) {
+      orphanScheduleCount += 1;
+      return { ...race, racecourseId: fallbackCourseId };
+    }
+    return race;
+  });
+  diagnostics.push({
+    key: 'schedule',
+    label: 'Seasonal Race Schedule',
+    status: orphanScheduleCount > 0 ? 'REPAIRED' : 'OK',
+    detail:
+      orphanScheduleCount > 0
+        ? `Repaired ${orphanScheduleCount} orphaned racecourseId reference(s) in schedule.`
+        : `${schedule.length} scheduled fixtures reference valid racecourses.`,
+  });
+
+  // 5. Active disciplines
+  const activeDisciplines: Discipline[] =
+    Array.isArray(raw.activeDisciplines) && raw.activeDisciplines.length > 0
+      ? (raw.activeDisciplines as Discipline[])
+      : [...ALL_DISCIPLINES];
+
+  // 6. Operations collections (shipments, syndicates, vetRecords)
+  const shipments: QuarantineShipment[] = Array.isArray(raw.shipments)
+    ? (raw.shipments as QuarantineShipment[]).filter((s) => horseIds.has(s.horseId)).map((s) => ({
+        ...s,
+        shippingFatigue: Math.round(clamp(safeNumber(s.shippingFatigue, 10), 0, 100)),
+      }))
+    : createStarterShipments(horses, schedule, currentWeek);
+  const droppedShipments = Array.isArray(raw.shipments)
+    ? (raw.shipments as QuarantineShipment[]).length - shipments.length
+    : 0;
+
+  const syndicates: SyndicateFaction[] =
+    Array.isArray(raw.syndicates) && raw.syndicates.length > 0
+      ? (raw.syndicates as SyndicateFaction[]).map((syn) => ({
+          ...syn,
+          votingPower: Math.round(clamp(safeNumber(syn.votingPower, 20), 1, 100)),
+          satisfaction: Math.round(clamp(safeNumber(syn.satisfaction, 70), 0, 100)),
+          breakawayRisk: Math.round(clamp(safeNumber(syn.breakawayRisk, 10), 0, 100)),
+        }))
+      : createStarterSyndicates();
+
+  let orphanVetCount = 0;
+  const vetRecords: VetInspectionRecord[] = Array.isArray(raw.vetRecords)
+    ? (raw.vetRecords as VetInspectionRecord[]).map((rec) => {
+        if (!courseIds.has(rec.racecourseId)) {
+          orphanVetCount += 1;
+          return {
+            ...rec,
+            racecourseId: fallbackCourseId,
+            gaitSymmetryScore: Math.round(clamp(safeNumber(rec.gaitSymmetryScore, 80), 0, 100)),
+            lamenessRisk: Math.round(clamp(safeNumber(rec.lamenessRisk, 20), 0, 100)),
+          };
+        }
+        return {
+          ...rec,
+          gaitSymmetryScore: Math.round(clamp(safeNumber(rec.gaitSymmetryScore, 80), 0, 100)),
+          lamenessRisk: Math.round(clamp(safeNumber(rec.lamenessRisk, 20), 0, 100)),
+        };
+      })
+    : createStarterVetRecords(schedule, racecourses, horses, shipments);
+
+  const opsBackfilled =
+    !Array.isArray(raw.shipments) ||
+    !Array.isArray(raw.syndicates) ||
+    raw.syndicates.length === 0 ||
+    !Array.isArray(raw.vetRecords);
+  diagnostics.push({
+    key: 'operations',
+    label: 'Global Ops, Syndicates & Vet Lab',
+    status: opsBackfilled || orphanVetCount > 0 || droppedShipments > 0 ? 'REPAIRED' : 'OK',
+    detail: opsBackfilled
+      ? 'Backfilled missing operations arrays from starter snapshots.'
+      : orphanVetCount > 0 || droppedShipments > 0
+        ? `Repaired ${orphanVetCount} vet course ref(s) and pruned ${droppedShipments} orphan shipment(s).`
+        : `${shipments.length} shipments, ${syndicates.length} syndicates, ${vetRecords.length} vet records OK.`,
+  });
+
+  // 7. Integrity & Media collections
+  const wageringCaps: WageringCapRule[] =
+    Array.isArray(raw.wageringCaps) && raw.wageringCaps.length > 0
+      ? (raw.wageringCaps as WageringCapRule[]).map((cap) => ({
+          ...cap,
+          maxSingleTicketUsd: Math.max(1000, Math.round(safeNumber(cap.maxSingleTicketUsd, 25_000))),
+          computerAssistedWageringCutoffMinutes: Math.round(
+            clamp(safeNumber(cap.computerAssistedWageringCutoffMinutes, 2), 0, 15)
+          ),
+          comminglingTakeoutSplit: round3(
+            clamp(safeNumber(cap.comminglingTakeoutSplit, 0.15), 0.05, 0.35)
+          ),
+        }))
+      : createDefaultWageringCaps();
+
+  const broadcastPartners: BroadcastPartner[] =
+    Array.isArray(raw.broadcastPartners) && raw.broadcastPartners.length > 0
+      ? (raw.broadcastPartners as BroadcastPartner[]).map((p) => ({
+          ...p,
+          annualRightsFee: Math.max(250_000, Math.round(safeNumber(p.annualRightsFee, 2_000_000))),
+          simulcastShare: round3(clamp(safeNumber(p.simulcastShare, 0.2), 0.05, 0.85)),
+          audienceReach: Math.round(clamp(safeNumber(p.audienceReach, 70), 0, 100)),
+          satisfaction: Math.round(clamp(safeNumber(p.satisfaction, 75), 0, 100)),
+        }))
+      : createStarterBroadcastPartners();
+  const partnerIds = new Set(broadcastPartners.map((p) => p.id));
+  const fallbackPartnerId = broadcastPartners[0].id;
+
+  let orphanSlotPartnerCount = 0;
+  const postTimeSlots: PostTimeSlot[] =
+    Array.isArray(raw.postTimeSlots) && raw.postTimeSlots.length > 0
+      ? (raw.postTimeSlots as PostTimeSlot[]).map((slot) => {
+          const validPartner = partnerIds.has(slot.broadcastPartnerId);
+          if (!validPartner) orphanSlotPartnerCount += 1;
+          return {
+            ...slot,
+            broadcastPartnerId: validPartner ? slot.broadcastPartnerId : fallbackPartnerId,
+            ratingMultiplier: round3(clamp(safeNumber(slot.ratingMultiplier, 1.0), 0.5, 1.85)),
+          };
+        })
+      : createStarterPostTimeSlots(schedule, racecourses, broadcastPartners);
+
+  const starterIntegrity = createStarterIntegrityData(schedule, horses);
+  const oddsAlerts: OddsDriftAlert[] = Array.isArray(raw.oddsAlerts)
+    ? (raw.oddsAlerts as OddsDriftAlert[])
+    : starterIntegrity.oddsAlerts;
+  const integrityCases: IntegrityCase[] = Array.isArray(raw.integrityCases)
+    ? (raw.integrityCases as IntegrityCase[]).map((c) => ({
+        ...c,
+        evidenceScore: Math.round(clamp(safeNumber(c.evidenceScore, 50), 0, 100)),
+      }))
+    : starterIntegrity.integrityCases;
+
+  const mediaBackfilled =
+    !Array.isArray(raw.wageringCaps) ||
+    !Array.isArray(raw.broadcastPartners) ||
+    !Array.isArray(raw.postTimeSlots) ||
+    !Array.isArray(raw.oddsAlerts) ||
+    !Array.isArray(raw.integrityCases);
+  diagnostics.push({
+    key: 'integrity_media',
+    label: 'Integrity Surveillance & Media Partners',
+    status: mediaBackfilled || orphanSlotPartnerCount > 0 ? 'REPAIRED' : 'OK',
+    detail: mediaBackfilled
+      ? 'Backfilled missing integrity/media arrays with canonical defaults.'
+      : orphanSlotPartnerCount > 0
+        ? `Re-linked ${orphanSlotPartnerCount} post-time slot(s) with orphaned partnerId references.`
+        : `${broadcastPartners.length} partners, ${postTimeSlots.length} slots, ${integrityCases.length} case(s) OK.`,
+  });
+
+  // 8. Renewals & Historical Ledgers
+  let orphanTalkPartnerCount = 0;
+  const renewalTalks: MediaRenewalTalk[] =
+    Array.isArray(raw.renewalTalks) && raw.renewalTalks.length > 0
+      ? (raw.renewalTalks as MediaRenewalTalk[]).map((talk) => {
+          const validPartner = partnerIds.has(talk.partnerId);
+          if (!validPartner) orphanTalkPartnerCount += 1;
+          return {
+            ...talk,
+            partnerId: validPartner ? talk.partnerId : fallbackPartnerId,
+            contractYears: Math.round(clamp(safeNumber(talk.contractYears, 3), 1, 5)),
+            roundsRemaining: Math.round(clamp(safeNumber(talk.roundsRemaining, 1), 0, 3)),
+          };
+        })
+      : generateOffSeasonRenewalTalks({
+          seasonYear,
+          broadcastPartners,
+          integrityCases,
+          postTimeSlots,
+          schedule,
+        });
+
+  const tripleCrownLedger: TripleCrownLedgerEntry[] =
+    Array.isArray(raw.tripleCrownLedger) && raw.tripleCrownLedger.length > 0
+      ? (raw.tripleCrownLedger as TripleCrownLedgerEntry[])
+      : createStarterTripleCrownLedger();
+
+  let orphanRecordCourseCount = 0;
+  const trackRecords: TrackRecordEntry[] =
+    Array.isArray(raw.trackRecords) && raw.trackRecords.length > 0
+      ? (raw.trackRecords as TrackRecordEntry[]).map((rec) => {
+          if (!courseIds.has(rec.racecourseId)) {
+            orphanRecordCourseCount += 1;
+            return { ...rec, racecourseId: fallbackCourseId };
+          }
+          return rec;
+        })
+      : createStarterTrackRecords(racecourses, schedule);
+
+  const ledgerBackfilled =
+    !Array.isArray(raw.renewalTalks) ||
+    !Array.isArray(raw.tripleCrownLedger) ||
+    !Array.isArray(raw.trackRecords);
+  diagnostics.push({
+    key: 'renewals_ledgers',
+    label: 'Renewals, Triple Crown & Track Records',
+    status:
+      ledgerBackfilled || orphanTalkPartnerCount > 0 || orphanRecordCourseCount > 0
+        ? 'REPAIRED'
+        : 'OK',
+    detail: ledgerBackfilled
+      ? 'Initialized missing renewal talks, Triple Crown ledger, or track records.'
+      : orphanTalkPartnerCount > 0 || orphanRecordCourseCount > 0
+        ? `Repaired ${orphanTalkPartnerCount} renewal partner ref(s) and ${orphanRecordCourseCount} track-record course ref(s).`
+        : `${renewalTalks.length} renewal(s), ${tripleCrownLedger.length} Triple Crown entry/entries, ${trackRecords.length} record(s) OK.`,
+  });
+
+  // 9. Rulebook Policies & Season Report Cards
+  const rulebookPolicies: RulebookPolicy[] =
+    Array.isArray(raw.rulebookPolicies) && raw.rulebookPolicies.length > 0
+      ? (raw.rulebookPolicies as RulebookPolicy[])
+      : createStarterRulebookPolicies(seasonYear);
+  const seasonReports: SeasonReportCard[] = Array.isArray(raw.seasonReports)
+    ? (raw.seasonReports as SeasonReportCard[]).map((rep) => ({
+        ...rep,
+        boardConfidence: Math.round(clamp(safeNumber(rep.boardConfidence, 75), 0, 100)),
+      }))
+    : [];
+  const governanceBackfilled =
+    !Array.isArray(raw.rulebookPolicies) || raw.rulebookPolicies.length === 0;
+  diagnostics.push({
+    key: 'governance',
+    label: 'Stewards Rulebook & Season Reports',
+    status: governanceBackfilled ? 'REPAIRED' : 'OK',
+    detail: governanceBackfilled
+      ? 'Seeded 5 standard Stewards Rulebook policies.'
+      : `${rulebookPolicies.length} policies active · ${seasonReports.length} season report card(s) archived.`,
+  });
+
+  // 10. Prep Trails, Retainer Contracts & Mount Switches
+  const actorIds = new Set(humans.map((h) => h.id));
+  const syndicateIds = new Set(syndicates.map((s) => s.id));
+  const raceIds = new Set(schedule.map((r) => r.id));
+  const fallbackSyndicateId = syndicates[0]?.id ?? '';
+  const fallbackActorId =
+    humans.find((h) => h.role === 'JOCKEY' || h.role === 'DRIVER')?.id ?? humans[0]?.id ?? '';
+
+  let prepRepairs = 0;
+  const prepSeries: PrepTrailSeries[] =
+    Array.isArray(raw.prepSeries) && raw.prepSeries.length > 0
+      ? (raw.prepSeries as PrepTrailSeries[]).map((series) => {
+          const validTarget = raceIds.has(series.targetChampionshipRaceId);
+          const validPreps = series.prepRaceIds.filter((id) => raceIds.has(id));
+          if (!validTarget || validPreps.length !== series.prepRaceIds.length) {
+            prepRepairs += 1;
+          }
+          return {
+            ...series,
+            targetChampionshipRaceId: validTarget
+              ? series.targetChampionshipRaceId
+              : schedule[0]?.id ?? series.targetChampionshipRaceId,
+            prepRaceIds: validPreps,
+            fieldCap: Math.round(clamp(safeNumber(series.fieldCap, 16), 8, 24)),
+          };
+        })
+      : createStarterPrepSeries(schedule, racecourses);
+
+  const prepStandings: PrepStandingRow[] =
+    Array.isArray(raw.prepStandings) && raw.prepStandings.length > 0
+      ? (raw.prepStandings as PrepStandingRow[])
+      : recomputePrepStandings(prepSeries, schedule, horses, racecourses);
+
+  let retainerRepairs = 0;
+  const retainers: RetainerContract[] =
+    Array.isArray(raw.retainers) && raw.retainers.length > 0
+      ? (raw.retainers as RetainerContract[]).map((ret) => {
+          const validActor = actorIds.has(ret.actorId);
+          const validSyn = syndicateIds.has(ret.syndicateId);
+          if (!validActor || !validSyn) retainerRepairs += 1;
+          return {
+            ...ret,
+            actorId: validActor ? ret.actorId : fallbackActorId,
+            syndicateId: validSyn ? ret.syndicateId : fallbackSyndicateId,
+            annualRetainerFee: Math.max(50_000, Math.round(safeNumber(ret.annualRetainerFee, 250_000))),
+            winSharePct: round3(clamp(safeNumber(ret.winSharePct, 0.1), 0.05, 0.2)),
+          };
+        })
+      : createStarterRetainers(humans, syndicates, seasonYear);
+
+  const mountSwitches: MountSwitchEvent[] = Array.isArray(raw.mountSwitches)
+    ? (raw.mountSwitches as MountSwitchEvent[]).filter(
+        (m) => raceIds.has(m.raceId) && horseIds.has(m.horseId)
+      )
+    : [];
+
+  const prepBackfilled =
+    !Array.isArray(raw.prepSeries) ||
+    !Array.isArray(raw.prepStandings) ||
+    !Array.isArray(raw.retainers) ||
+    !Array.isArray(raw.mountSwitches);
+  diagnostics.push({
+    key: 'prep_retainers',
+    label: 'Prep Trails, Agents & Retainer Desk',
+    status: prepBackfilled || prepRepairs > 0 || retainerRepairs > 0 ? 'REPAIRED' : 'OK',
+    detail: prepBackfilled
+      ? 'Initialized missing prep trails, qualification standings, retainers, or mount-switch log.'
+      : prepRepairs > 0 || retainerRepairs > 0
+        ? `Repaired ${prepRepairs} prep trail ref(s) and ${retainerRepairs} retainer link(s).`
+        : `${prepSeries.length} series, ${retainers.length} retainers, ${mountSwitches.length} mount switch(es) OK.`,
+  });
+
+  // 11. Yearling Sales Ring & Custom Match-Race Promoter
+  const auctionLots: AuctionLot[] =
+    Array.isArray(raw.auctionLots) && raw.auctionLots.length > 0
+      ? (raw.auctionLots as AuctionLot[]).map((lot) => ({
+          ...lot,
+          conformationScore: Math.round(clamp(safeNumber(lot.conformationScore, 75), 1, 100)),
+          reservePriceUsd: Math.max(20_000, Math.round(safeNumber(lot.reservePriceUsd, 100_000))),
+          currentBidUsd: Math.max(0, Math.round(safeNumber(lot.currentBidUsd, 0))),
+          highBidderSyndicateId:
+            lot.highBidderSyndicateId && syndicateIds.has(lot.highBidderSyndicateId)
+              ? lot.highBidderSyndicateId
+              : null,
+        }))
+      : generateYearlingAuctionCatalog({
+          seasonYear,
+          horses,
+          tripleCrownLedger,
+          count: 8,
+        });
+
+  const lotIds = new Set(auctionLots.map((l) => l.id));
+  const auctionBids: AuctionBidEvent[] = Array.isArray(raw.auctionBids)
+    ? (raw.auctionBids as AuctionBidEvent[]).filter((b) => lotIds.has(b.lotId))
+    : [];
+
+  let matchRepairs = 0;
+  const customMatchEvents: CustomMatchEvent[] = Array.isArray(raw.customMatchEvents)
+    ? (raw.customMatchEvents as CustomMatchEvent[]).map((ev) => {
+        const validCourse = courseIds.has(ev.racecourseId);
+        if (!validCourse) matchRepairs += 1;
+        return {
+          ...ev,
+          racecourseId: validCourse ? ev.racecourseId : fallbackCourseId,
+          projectedHandleMultiplier: round3(clamp(safeNumber(ev.projectedHandleMultiplier, 1.35), 1.0, 3.0)),
+        };
+      })
+    : [];
+
+  const salesBackfilled =
+    !Array.isArray(raw.auctionLots) ||
+    !Array.isArray(raw.auctionBids) ||
+    !Array.isArray(raw.customMatchEvents);
+  diagnostics.push({
+    key: 'auction_promoter',
+    label: 'Yearling Sales Ring & Match Promoter',
+    status: salesBackfilled || matchRepairs > 0 ? 'REPAIRED' : 'OK',
+    detail: salesBackfilled
+      ? 'Initialized missing yearling auction catalog, bids, or custom match-event arrays.'
+      : matchRepairs > 0
+        ? `Repaired ${matchRepairs} custom match-event course reference(s).`
+        : `${auctionLots.length} lot(s), ${auctionBids.length} bid(s), ${customMatchEvents.length} showcase event(s) OK.`,
+  });
+
+  // 12. Apprentice Academy & Track Capital Works
+  let academyRepairs = 0;
+  let apprentices: ApprenticeProfile[] = [];
+  if (Array.isArray(raw.apprentices) && raw.apprentices.length > 0) {
+    apprentices = (raw.apprentices as ApprenticeProfile[]).map((app) => {
+      const wins = Math.max(0, Math.floor(safeNumber(app.careerWins, 0)));
+      const tier = resolveBugTierFromWins(wins);
+      if (tier.bugTier !== app.bugTier || tier.weightAllowanceLbs !== app.weightAllowanceLbs) {
+        academyRepairs += 1;
+      }
+      const validMentor =
+        app.mentorActorId && humans.some((h) => h.id === app.mentorActorId)
+          ? app.mentorActorId
+          : null;
+      return {
+        ...app,
+        careerWins: wins,
+        bugTier: tier.bugTier,
+        weightAllowanceLbs: tier.weightAllowanceLbs,
+        rookiePoints: Math.max(0, Math.round(safeNumber(app.rookiePoints, 0))),
+        mentorActorId: validMentor,
+      };
+    });
+  } else {
+    const seeded = createStarterApprentices(humans, seasonYear);
+    apprentices = seeded.apprentices;
+    if (seeded.addedActors.length > 0) {
+      const existingIds = new Set(humans.map((h) => h.id));
+      for (const actor of seeded.addedActors) {
+        if (!existingIds.has(actor.id)) humans.push(actor);
+      }
+    }
+  }
+
+  let capitalRepairs = 0;
+  const capitalProjects: TrackCapitalProject[] = Array.isArray(raw.capitalProjects)
+    ? (raw.capitalProjects as TrackCapitalProject[]).map((proj) => {
+        const validCourse = courseIds.has(proj.racecourseId);
+        if (!validCourse) capitalRepairs += 1;
+        const totalCostUsd = Math.max(100_000, Math.round(safeNumber(proj.totalCostUsd, 1_900_000)));
+        const paidUsd = Math.round(clamp(safeNumber(proj.paidUsd, 0), 0, totalCostUsd));
+        return {
+          ...proj,
+          racecourseId: validCourse ? proj.racecourseId : fallbackCourseId,
+          totalCostUsd,
+          paidUsd,
+        };
+      })
+    : [];
+
+  const academyBackfilled =
+    !Array.isArray(raw.apprentices) || !Array.isArray(raw.capitalProjects);
+  diagnostics.push({
+    key: 'academy_capital',
+    label: 'Apprentice Academy & Capital Works',
+    status: academyBackfilled || academyRepairs > 0 || capitalRepairs > 0 ? 'REPAIRED' : 'OK',
+    detail: academyBackfilled
+      ? 'Initialized starter apprentice cohort and track capital projects collection.'
+      : academyRepairs > 0 || capitalRepairs > 0
+        ? `Repaired ${academyRepairs} bug-tier milestone(s) and ${capitalRepairs} capital course reference(s).`
+        : `${apprentices.length} apprentice(s), ${capitalProjects.length} capital project(s) OK.`,
+  });
+
+  // 13. Aftercare Endowment, Sanctuaries & Historical Rival Almanac
+  const sanctuaries: SanctuaryFacility[] =
+    Array.isArray(raw.sanctuaries) && raw.sanctuaries.length > 0
+      ? (raw.sanctuaries as SanctuaryFacility[]).map((s) => ({
+          ...s,
+          capacity: Math.max(4, Math.round(safeNumber(s.capacity, 12))),
+          occupiedSlots: Math.round(
+            clamp(safeNumber(s.occupiedSlots, 0), 0, Math.max(4, Math.round(safeNumber(s.capacity, 12))))
+          ),
+          annualUpkeepUsd: Math.max(50_000, Math.round(safeNumber(s.annualUpkeepUsd, 300_000))),
+        }))
+      : createStarterSanctuaries();
+
+  const sanctIds = new Set(sanctuaries.map((s) => s.id));
+  const aftercarePlacements: AftercarePlacement[] = Array.isArray(raw.aftercarePlacements)
+    ? (raw.aftercarePlacements as AftercarePlacement[]).map((p) => ({
+        ...p,
+        facilityId: p.facilityId && sanctIds.has(p.facilityId) ? p.facilityId : null,
+        grantAllocatedUsd: Math.max(0, Math.round(safeNumber(p.grantAllocatedUsd, 0))),
+      }))
+    : [];
+
+  const defaultEndowment = createStarterAftercareEndowment();
+  const rawEndow =
+    raw.aftercareEndowment && typeof raw.aftercareEndowment === 'object'
+      ? (raw.aftercareEndowment as Partial<AftercareEndowmentState>)
+      : null;
+  const principalUsd = Math.max(
+    0,
+    Math.round(safeNumber(rawEndow?.principalUsd, defaultEndowment.principalUsd))
+  );
+  const aftercareEndowment: AftercareEndowmentState = {
+    principalUsd,
+    takeoutContributionPct: clamp(
+      safeNumber(rawEndow?.takeoutContributionPct, defaultEndowment.takeoutContributionPct),
+      0.005,
+      0.03
+    ),
+    annualYieldUsd: Math.round(principalUsd * ENDOWMENT_ANNUAL_YIELD_RATE),
+    mandatorySyndicateMatchPct: clamp(
+      safeNumber(rawEndow?.mandatorySyndicateMatchPct, defaultEndowment.mandatorySyndicateMatchPct),
+      0,
+      0.5
+    ),
+  };
+
+  const rivalBenchmarks: RivalCommissionerBenchmark[] =
+    Array.isArray(raw.rivalBenchmarks) && raw.rivalBenchmarks.length >= 5
+      ? (raw.rivalBenchmarks as RivalCommissionerBenchmark[])
+      : createRivalCommissionerBenchmarks();
+
+  const aftercareBackfilled =
+    !Array.isArray(raw.sanctuaries) ||
+    !Array.isArray(raw.aftercarePlacements) ||
+    !rawEndow ||
+    !Array.isArray(raw.rivalBenchmarks);
+  diagnostics.push({
+    key: 'aftercare_almanac',
+    label: 'Aftercare Endowment & Historical Almanac',
+    status: aftercareBackfilled ? 'REPAIRED' : 'OK',
+    detail: aftercareBackfilled
+      ? 'Initialized missing regional sanctuaries, aftercare endowment, placements, or rival benchmarks.'
+      : `${sanctuaries.length} sanctuaries, ${aftercarePlacements.length} placement(s), ${rivalBenchmarks.length} rival benchmarks OK.`,
+  });
+
+  const openHighSeverityAlerts = oddsAlerts.filter(
+    (a) => a.status === 'OPEN' && a.severity === 'CRITICAL'
+  ).length;
+  if (openHighSeverityAlerts > 0) {
+    diagnostics.push({
+      key: 'integrity_warning',
+      label: 'Active Surveillance Advisory',
+      status: 'WARNING',
+      detail: `${openHighSeverityAlerts} critical odds-drift alert(s) remain OPEN in the surveillance queue.`,
+    });
+  }
+
+  return {
+    schemaVersion: 6,
+    seasonYear,
+    currentWeek,
+    treasury,
+    publicTrust,
+    horseWelfareRating,
+    activeDisciplines,
+    horses,
+    humans,
+    racecourses,
+    schedule,
+    shipments,
+    syndicates,
+    vetRecords,
+    waiverHorseIds: Array.isArray(raw.waiverHorseIds) ? (raw.waiverHorseIds as string[]) : [],
+    oddsAlerts,
+    wageringCaps,
+    integrityCases,
+    broadcastPartners,
+    postTimeSlots,
+    renewalTalks,
+    tripleCrownLedger,
+    trackRecords,
+    rulebookPolicies,
+    seasonReports,
+    prepSeries,
+    prepStandings,
+    retainers,
+    mountSwitches,
+    auctionLots,
+    auctionBids,
+    customMatchEvents,
+    apprentices,
+    capitalProjects,
+    sanctuaries,
+    aftercarePlacements,
+    aftercareEndowment,
+    rivalBenchmarks,
+    diagnostics,
+  };
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Turf &amp; Track</string>
+    <string name="brand_full_title">Turf &amp; Track Commissioner</string>
+    <string name="brand_subtitle">Stewards\' Stand &amp; Turf Club Registry</string>
+    <string name="nav_desk">Stewards</string>
+    <string name="nav_card">Race Card</string>
+    <string name="nav_registry">Registry</string>
+    <string name="nav_courses">Courses</string>
+    <string name="nav_vault">Ledger</string>
+    <string name="cd_app_emblem">Turf and Track horseshoe emblem</string>
+    <string name="cd_hero_banner">Heritage turf club grandstand at golden hour</string>
+    <string name="cd_stewards_banner">View from the stewards observation stand</string>
+    <string name="cd_steeplechase_banner">National Hunt steeplechase birch hurdle</string>
+    <string name="cd_harness_banner">Twilight harness racing limestone oval</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_save">Save game</string>
+    <string name="cd_export">Export JSON save</string>
+    <string name="cd_import">Import JSON save</string>
+    <string name="cd_advance_day">Advance race day</string>
+    <string name="cd_filter">Filter entries</string>
+</resources>

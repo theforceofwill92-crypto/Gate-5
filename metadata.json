@@ -1,0 +1,6 @@
+{
+  "name": "Turf & Track",
+  "description": "Heritage horse racing regulatory and executive management simulator featuring multi-discipline race simulation, furlong split telemetry, stewards' inquiries, and multi-slot JSON saves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
