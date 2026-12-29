@@ -8,6 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import { Activity, Camera, Flame, Gauge, Zap } from 'lucide-react';
 import type { FurlongTickSnapshot, RunnerTickSnapshot } from '../engine/raceSimulator';
+import { formatRaceDistanceLabel } from '../types/aptitudesAndTracks';
 import type { Discipline, Racecourse, ScheduledRace } from '../types/racing';
 
 export type PaceHeatLevel = FurlongTickSnapshot['paceHeat'];
@@ -92,11 +93,11 @@ function getOvalCoord(progress: number, lane: number): { x: number; y: number; t
 function getDisciplineNote(discipline: Discipline): string {
   switch (discipline) {
     case 'STEEPLECHASE':
-      return 'Brush fences marked along outer oval';
+      return 'Brush fences & water jump along turf course';
     case 'HARNESS':
-      return 'Sulky chassis aligned to running tangent';
+      return 'Inner passing pylons · sulky tangent alignment';
     case 'QUARTER_HORSE':
-      return 'Straightaway gate chute with laser finish';
+      return 'Straightaway chute · yard markers & laser finish';
     case 'FLAT_TURF':
       return 'Turf course rail · going-adjusted splits';
     default:
@@ -242,9 +243,11 @@ export const LiveOvalTrackSvg: React.FC<LiveOvalTrackSvgProps> = ({
                 />
               ))}
 
-              {/* Furlong Poles */}
+              {/* Quarter-Horse Yard Markers (authentic straight chute) */}
               {[0.25, 0.5, 0.75].map((frac) => {
                 const x = 64 + frac * 508;
+                const totalYards = Math.round(race.distanceFurlongs * 220);
+                const ydLabel = `${Math.round(frac * totalYards)} yd`;
                 return (
                   <g key={frac}>
                     <line
@@ -252,22 +255,43 @@ export const LiveOvalTrackSvg: React.FC<LiveOvalTrackSvgProps> = ({
                       y1="42"
                       x2={x}
                       y2="240"
-                      stroke="rgba(248,245,238,0.28)"
+                      stroke="rgba(248,245,238,0.3)"
                       strokeDasharray="4 4"
+                    />
+                    <rect
+                      x={x - 20}
+                      y="13"
+                      width="40"
+                      height="16"
+                      rx="4"
+                      fill="#1b2328"
+                      stroke="rgba(197,155,39,0.45)"
+                      strokeWidth="0.75"
                     />
                     <text
                       x={x}
-                      y="26"
-                      fill="#9aa7b0"
-                      fontSize="9.5"
+                      y="24"
+                      fill="#ddb74b"
+                      fontSize="9"
                       fontFamily="monospace"
+                      fontWeight="bold"
                       textAnchor="middle"
                     >
-                      {(frac * race.distanceFurlongs).toFixed(1)}f
+                      {ydLabel}
                     </text>
                   </g>
                 );
               })}
+              <text
+                x="320"
+                y="268"
+                fill="#9aa7b0"
+                fontSize="9.5"
+                fontFamily="monospace"
+                textAnchor="middle"
+              >
+                {course.name} · {formatRaceDistanceLabel(race.distanceFurlongs, race.discipline)}
+              </text>
 
               {/* Finish Wire + Photo-Finish Laser Beam */}
               <line
@@ -457,11 +481,11 @@ export const LiveOvalTrackSvg: React.FC<LiveOvalTrackSvgProps> = ({
                 x="320"
                 y="148"
                 fill="#e6ebf0"
-                fontSize="9.5"
+                fontSize="9"
                 fontFamily="monospace"
                 textAnchor="middle"
               >
-                {course.surface} · {course.currentGoing} · {race.distanceFurlongs}f
+                {course.surface} · {course.currentGoing} · {formatRaceDistanceLabel(race.distanceFurlongs, race.discipline)}
               </text>
               <rect x="260" y="158" width="120" height="5" rx="2.5" fill="#1b2328" />
               <rect
@@ -516,43 +540,90 @@ export const LiveOvalTrackSvg: React.FC<LiveOvalTrackSvgProps> = ({
                 );
               })}
 
-              {/* Steeplechase Brush Fences */}
-              {isSteeple &&
-                [0.18, 0.42, 0.68, 0.87].map((frac) => {
-                  const p1 = getOvalCoord(frac, 1);
-                  const p2 = getOvalCoord(frac, 5);
+              {/* Harness Inner Passing Pylons */}
+              {isHarness &&
+                Array.from({ length: 16 }, (_, idx) => idx / 16).map((frac) => {
+                  const pylon = getOvalCoord(frac, 1);
                   return (
-                    <g key={frac}>
-                      <line
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke="#2d1c0c"
-                        strokeWidth="7"
-                        strokeLinecap="round"
-                      />
-                      <line
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke="#7a5128"
-                        strokeWidth="4.5"
-                        strokeLinecap="round"
-                      />
-                      <line
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke="#3f6a3c"
-                        strokeWidth="2"
-                        strokeDasharray="3 3"
-                      />
-                    </g>
+                    <circle
+                      key={`pylon-${frac}`}
+                      cx={pylon.x}
+                      cy={pylon.y}
+                      r="2.6"
+                      fill="#ff922b"
+                      stroke="#1b2328"
+                      strokeWidth="0.7"
+                    />
                   );
                 })}
+
+              {/* Steeplechase Brush Fences + Water Jump */}
+              {isSteeple && (
+                <>
+                  {[0.18, 0.42, 0.68, 0.87].map((frac) => {
+                    const p1 = getOvalCoord(frac, 1);
+                    const p2 = getOvalCoord(frac, 5);
+                    return (
+                      <g key={frac}>
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p2.x}
+                          y2={p2.y}
+                          stroke="#2d1c0c"
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                        />
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p2.x}
+                          y2={p2.y}
+                          stroke="#7a5128"
+                          strokeWidth="4.5"
+                          strokeLinecap="round"
+                        />
+                        <line
+                          x1={p1.x}
+                          y1={p1.y}
+                          x2={p2.x}
+                          y2={p2.y}
+                          stroke="#3f6a3c"
+                          strokeWidth="2"
+                          strokeDasharray="3 3"
+                        />
+                      </g>
+                    );
+                  })}
+                  {(() => {
+                    const w1 = getOvalCoord(0.56, 1);
+                    const w2 = getOvalCoord(0.56, 4.6);
+                    return (
+                      <g>
+                        <line
+                          x1={w1.x}
+                          y1={w1.y}
+                          x2={w2.x}
+                          y2={w2.y}
+                          stroke="#38bdf8"
+                          strokeWidth="6.5"
+                          strokeOpacity="0.72"
+                          strokeLinecap="round"
+                        />
+                        <line
+                          x1={w1.x}
+                          y1={w1.y}
+                          x2={w2.x}
+                          y2={w2.y}
+                          stroke="#e0f2fe"
+                          strokeWidth="1.5"
+                          strokeDasharray="3 3"
+                        />
+                      </g>
+                    );
+                  })()}
+                </>
+              )}
 
               {/* Finish Wire + Photo-Finish Beam */}
               <line

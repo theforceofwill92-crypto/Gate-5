@@ -161,11 +161,26 @@ import type {
   NamingRightsBid,
   RegionalCupStanding,
 } from '../types/worldCupAndNaming';
-import type { WeeklyExecutiveSnapshot } from '../types/executiveInbox';
+import type {
+  DeferredInboxIdsByWeek,
+  WeeklyExecutiveSnapshot,
+} from '../types/executiveInbox';
+import { sanitizeHorseAptitudes } from '../types/aptitudesAndTracks';
+import {
+  buildRacecourseFromCatalogEntry,
+  getTrackCatalogEntryById,
+  GLOBAL_TRACK_CATALOG,
+} from '../data/globalTrackCatalog';
+import {
+  CALENDAR_PRESET_TEMPLATES,
+  DEFAULT_CALENDAR_PRESET_ID,
+  type CalendarPresetId,
+} from '../data/calendarPresets';
 import {
   createBaselineExecutiveSnapshot,
   formatExecutiveWeekLabel,
   MAX_EXECUTIVE_HISTORY_WEEKS,
+  sanitizeDeferredInboxIdsByWeek,
 } from './executiveInboxEngine';
 
 export const POLICY_CATEGORY_LABELS: Record<PolicyCategory, string> = {
@@ -684,6 +699,8 @@ export interface AuditedStateCollections {
   namingAssets: NamingRightsAsset[];
   namingBids: NamingRightsBid[];
   executiveHistory: WeeklyExecutiveSnapshot[];
+  deferredInboxIdsByWeek: DeferredInboxIdsByWeek;
+  activeCalendarPresetId: CalendarPresetId;
   diagnostics: DiagnosticCheckResult[];
 }
 
@@ -744,13 +761,26 @@ export function runSaveStateMigrationAndAudit(
       : `Season ${seasonYear}, Week ${currentWeek}, Trust ${publicTrust}, Welfare ${horseWelfareRating}.`,
   });
 
-  // 1. Racecourses & Surface Telemetry
+  // 1. Racecourses, Surface Telemetry & Global Track Catalog Backfill
   let courseRepairs = 0;
+  let coursesAdded = 0;
   const racecourses: Racecourse[] = (raw.racecourses as Racecourse[]).map((course) => {
+    const catalogMeta = getTrackCatalogEntryById(course.id);
     const hasRegion = Boolean(course.homeRegion);
     const hasTelemetry = Boolean(course.telemetry);
-    if (!hasRegion || !hasTelemetry) courseRepairs += 1;
-    const baseRegion = course.homeRegion ?? (course.country === 'USA' ? 'NORTH_AMERICA' : 'EUROPE');
+    const hasPresets =
+      Array.isArray(course.distancePresetsFurlongs) &&
+      course.distancePresetsFurlongs.length > 0;
+    if (!hasRegion || !hasTelemetry || (!hasPresets && catalogMeta)) courseRepairs += 1;
+    const baseRegion =
+      course.homeRegion ??
+      catalogMeta?.homeRegion ??
+      (course.country === 'USA' ? 'NORTH_AMERICA' : 'EUROPE');
+    const distancePresetsFurlongs = hasPresets
+      ? [...(course.distancePresetsFurlongs as number[])]
+      : catalogMeta
+        ? [...catalogMeta.distancePresetsFurlongs]
+        : undefined;
     const telemetry = course.telemetry
       ? {
           ...course.telemetry,
@@ -769,22 +799,30 @@ export function runSaveStateMigrationAndAudit(
           compactionIndex: 45,
           lastInspectedWeek: currentWeek,
         };
-    return { ...course, homeRegion: baseRegion, telemetry };
+    return { ...course, homeRegion: baseRegion, distancePresetsFurlongs, telemetry };
   });
   const courseIds = new Set(racecourses.map((c) => c.id));
+  for (const catalogEntry of GLOBAL_TRACK_CATALOG) {
+    if (!courseIds.has(catalogEntry.id)) {
+      racecourses.push(buildRacecourseFromCatalogEntry(catalogEntry, currentWeek));
+      courseIds.add(catalogEntry.id);
+      coursesAdded += 1;
+    }
+  }
   const fallbackCourseId = racecourses[0].id;
   diagnostics.push({
     key: 'racecourses',
-    label: 'Racecourses & Surface Telemetry',
-    status: courseRepairs > 0 ? 'REPAIRED' : 'OK',
+    label: 'Racecourses, Global Catalog & Telemetry',
+    status: courseRepairs > 0 || coursesAdded > 0 ? 'REPAIRED' : 'OK',
     detail:
-      courseRepairs > 0
-        ? `Backfilled missing region/telemetry fields on ${courseRepairs} venue(s).`
-        : `All ${racecourses.length} venues passed telemetry checks.`,
+      courseRepairs > 0 || coursesAdded > 0
+        ? `Repaired ${courseRepairs} venue(s) and added ${coursesAdded} missing international track(s) (${racecourses.length} total).`
+        : `All ${racecourses.length} venues passed catalog and telemetry checks.`,
   });
 
-  // 2. Horses (clamped 0–100 ratings + home/current region)
+  // 2. Horses (clamped 0–100 ratings + home/current region + S–G aptitude matrix)
   let horseRepairs = 0;
+  let aptitudeRepairs = 0;
   const horses: Horse[] = (raw.horses as Horse[]).map((horse) => {
     const inferredRegion =
       horse.discipline === 'FLAT_TURF' || horse.discipline === 'STEEPLECHASE'
@@ -798,6 +836,25 @@ export function runSaveStateMigrationAndAudit(
     const nextAccel = Math.round(clamp(safeNumber(horse.stats?.acceleration, 70), 0, 100));
     const nextHeart = Math.round(clamp(safeNumber(horse.stats?.heart, 70), 0, 100));
     const nextJump = Math.round(clamp(safeNumber(horse.stats?.jumpingOrGait, 70), 0, 100));
+    const nextStats = {
+      speed: nextSpeed,
+      stamina: nextStamina,
+      acceleration: nextAccel,
+      heart: nextHeart,
+      jumpingOrGait: nextJump,
+      soundness: nextSoundness,
+    };
+    const aptAudit = sanitizeHorseAptitudes(horse.aptitudes, {
+      id: horse.id,
+      discipline: horse.discipline,
+      preferredSurface: horse.preferredSurface,
+      optimalDistanceFurlongs: horse.optimalDistanceFurlongs,
+      runningStyle: horse.runningStyle,
+      stats: nextStats,
+    });
+    if (aptAudit.repaired) {
+      aptitudeRepairs += 1;
+    }
     if (
       !horse.homeRegion ||
       !horse.currentRegion ||
@@ -811,17 +868,26 @@ export function runSaveStateMigrationAndAudit(
       homeRegion,
       currentRegion,
       earnings: Math.max(0, Math.round(safeNumber(horse.earnings, 0))),
-      stats: {
-        speed: nextSpeed,
-        stamina: nextStamina,
-        acceleration: nextAccel,
-        heart: nextHeart,
-        jumpingOrGait: nextJump,
-        soundness: nextSoundness,
-      },
+      stats: nextStats,
+      aptitudes: aptAudit.aptitudes,
     };
   });
   const horseIds = new Set(horses.map((h) => h.id));
+  if (aptitudeRepairs > 0) {
+    diagnostics.push({
+      key: 'horse_aptitudes',
+      label: 'Equine Aptitude Matrix (S–G)',
+      status: 'REPAIRED',
+      detail: `Backfilled deterministic S–G aptitude profiles on ${aptitudeRepairs} horse(s).`,
+    });
+  } else {
+    diagnostics.push({
+      key: 'horse_aptitudes',
+      label: 'Equine Aptitude Matrix (S–G)',
+      status: 'OK',
+      detail: `All ${horses.length} horses have valid S–G aptitude profiles.`,
+    });
+  }
 
   // 3. Humans (clamped skill/reputation)
   let humanRepairs = 0;
@@ -1784,6 +1850,38 @@ export function runSaveStateMigrationAndAudit(
         : `${executiveHistory.length} weekly executive snapshot(s) verified OK.`,
   });
 
+  // Deferred Inbox IDs by Week (non-destructive weekly triage ledger)
+  const deferredAudit = sanitizeDeferredInboxIdsByWeek(raw.deferredInboxIdsByWeek);
+  const deferredInboxIdsByWeek: DeferredInboxIdsByWeek = deferredAudit.sanitized;
+  const deferredMissing = raw.deferredInboxIdsByWeek === undefined || raw.deferredInboxIdsByWeek === null;
+  const deferredWeekBuckets = Object.keys(deferredInboxIdsByWeek).length;
+  diagnostics.push({
+    key: 'deferred_inbox_ids',
+    label: 'Executive Inbox Deferral Ledger',
+    status: deferredMissing || deferredAudit.repairedCount > 0 ? 'REPAIRED' : 'OK',
+    detail: deferredMissing
+      ? 'Initialized missing deferredInboxIdsByWeek map to {}.'
+      : deferredAudit.repairedCount > 0
+        ? `Cleaned ${deferredAudit.repairedCount} malformed/duplicate deferred inbox entry(s) (${deferredWeekBuckets} week bucket(s)).`
+        : `${deferredWeekBuckets} week bucket(s) verified OK.`,
+  });
+
+  // Active Calendar Preset ID backfill
+  const validPresetIds = new Set<string>(CALENDAR_PRESET_TEMPLATES.map((p) => p.id));
+  const rawPresetId = typeof raw.activeCalendarPresetId === 'string' ? raw.activeCalendarPresetId : '';
+  const presetRepaired = !validPresetIds.has(rawPresetId);
+  const activeCalendarPresetId: CalendarPresetId = presetRepaired
+    ? DEFAULT_CALENDAR_PRESET_ID
+    : (rawPresetId as CalendarPresetId);
+  diagnostics.push({
+    key: 'active_calendar_preset',
+    label: 'Seasonal Calendar Preset',
+    status: presetRepaired ? 'REPAIRED' : 'OK',
+    detail: presetRepaired
+      ? `Backfilled activeCalendarPresetId to ${DEFAULT_CALENDAR_PRESET_ID}.`
+      : `Preset ${activeCalendarPresetId} verified OK.`,
+  });
+
   const openHighSeverityAlerts = oddsAlerts.filter(
     (a) => a.status === 'OPEN' && a.severity === 'CRITICAL'
   ).length;
@@ -1858,6 +1956,8 @@ export function runSaveStateMigrationAndAudit(
     namingAssets,
     namingBids,
     executiveHistory,
+    deferredInboxIdsByWeek,
+    activeCalendarPresetId,
     diagnostics,
   };
 }

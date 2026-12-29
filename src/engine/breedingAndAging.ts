@@ -8,6 +8,7 @@
 import type { HallOfFameEntry } from '../context/CommissionerContext';
 import { routeRetireesToAftercare } from './aftercareAlmanacEngine';
 import { generateYearlingAuctionCatalog } from './auctionPromoterEngine';
+import { inheritHorseAptitudes } from './pedigreeInheritanceEngine';
 import {
   buildTripleCrownLedgerEntry,
   generateOffSeasonRenewalTalks,
@@ -308,6 +309,11 @@ export function processEndOfSeason(input: EndOfSeasonInput): EndOfSeasonReport {
   const foalCrop: Horse[] = [];
   const discPool = activeDisciplines.length > 0 ? activeDisciplines : (['FLAT_TURF', 'FLAT_DIRT'] as Discipline[]);
 
+  const tcChampionNames = new Set<string>([
+    ...(input.tripleCrownLedger ?? []).map((e) => e.horseName),
+    ...tripleCrownWinners.map((w) => w.horseName),
+  ]);
+
   for (let i = 0; i < foalCropSize; i++) {
     const targetDisc = discPool[i % discPool.length];
     const sirePool = retiredSires.filter((s) => s.discipline === targetDisc);
@@ -342,6 +348,15 @@ export function processEndOfSeason(input: EndOfSeasonInput): EndOfSeasonReport {
       trainers.find((t) => t.disciplineSpecialty === targetDisc) ??
       trainers[i % Math.max(1, trainers.length)];
 
+    const tcBonus = tcChampionNames.has(sire.name) || tcChampionNames.has(dam.name);
+    const inherited = inheritHorseAptitudes(
+      sire,
+      dam,
+      (input.seed ?? seasonYear * 97) + (i + 1) * 193,
+      tcBonus
+    );
+    const nickStatBoost = inherited.nickRating === 'GOLD_NICK' ? 3 : 0;
+
     foalCrop.push({
       id: `hrs_foal_${seasonYear + 1}_${i + 1}`,
       name: foalName,
@@ -352,11 +367,11 @@ export function processEndOfSeason(input: EndOfSeasonInput): EndOfSeasonReport {
       discipline: targetDisc,
       preferredSurface: sire.preferredSurface,
       preferredGoing: rng() < 0.5 ? sire.preferredGoing : dam.preferredGoing,
-      optimalDistanceFurlongs: Math.round((sire.optimalDistanceFurlongs + dam.optimalDistanceFurlongs) / 2),
-      runningStyle: RUNNING_STYLES[Math.floor(rng() * RUNNING_STYLES.length)],
+      optimalDistanceFurlongs: inherited.optimalDistanceFurlongs,
+      runningStyle: inherited.runningStyle ?? RUNNING_STYLES[Math.floor(rng() * RUNNING_STYLES.length)],
       stats: {
-        speed: generateInheritedStat(sire.stats.speed, dam.stats.speed, rng),
-        stamina: generateInheritedStat(sire.stats.stamina, dam.stats.stamina, rng),
+        speed: clampStat(generateInheritedStat(sire.stats.speed, dam.stats.speed, rng) + nickStatBoost),
+        stamina: clampStat(generateInheritedStat(sire.stats.stamina, dam.stats.stamina, rng) + nickStatBoost),
         acceleration: generateInheritedStat(sire.stats.acceleration, dam.stats.acceleration, rng),
         jumpingOrGait: generateInheritedStat(sire.stats.jumpingOrGait, dam.stats.jumpingOrGait, rng),
         heart: generateInheritedStat(sire.stats.heart, dam.stats.heart, rng),
@@ -375,6 +390,9 @@ export function processEndOfSeason(input: EndOfSeasonInput): EndOfSeasonReport {
       homeRegion: dam.homeRegion,
       currentRegion: dam.homeRegion,
       syndicateId: dam.syndicateId ?? sire.syndicateId,
+      aptitudes: inherited.aptitudes,
+      nickRating: inherited.nickRating,
+      inheritanceSummary: inherited.inheritanceSummary,
     });
   }
 

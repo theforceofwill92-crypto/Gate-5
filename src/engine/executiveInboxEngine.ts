@@ -2,12 +2,15 @@
  * Turf & Track Commissioner — Executive Inbox Triage & Trend Aggregation Engine
  * Pure TypeScript logic (type-only imports, zero React dependencies) providing:
  *   1. Cross-module GuidedInboxItem generation sorted CRITICAL_BLOCKER -> HIGH_PRIORITY -> ROUTINE_REVIEW.
- *   2. Rolling WeeklyExecutiveSnapshot builder capped at MAX_EXECUTIVE_HISTORY_WEEKS (96).
- *   3. Baseline snapshot seeding for brand-new saves and v12 migration backfills.
+ *   2. Non-destructive weekly deferral key helpers, predicates, and summary counts.
+ *   3. Rolling WeeklyExecutiveSnapshot builder capped at MAX_EXECUTIVE_HISTORY_WEEKS (96).
+ *   4. Baseline snapshot seeding for brand-new saves and v12 migration backfills.
  */
 
 import type {
+  DeferredInboxIdsByWeek,
   GuidedInboxItem,
+  GuidedInboxSummary,
   InboxSeverity,
   WeeklyExecutiveSnapshot,
 } from '../types/executiveInbox';
@@ -52,6 +55,8 @@ export interface BuildGuidedInboxInput {
   pressSessions: PressConferenceSession[];
   renewalTalks: MediaRenewalTalk[];
   summitResolutions: SummitResolution[];
+  /** Optional map of `${seasonYear}-W${week}` -> deferred inbox item IDs. */
+  deferredInboxIdsByWeek?: DeferredInboxIdsByWeek;
 }
 
 const SEVERITY_RANK: Record<InboxSeverity, number> = {
@@ -59,6 +64,89 @@ const SEVERITY_RANK: Record<InboxSeverity, number> = {
   HIGH_PRIORITY: 1,
   ROUTINE_REVIEW: 2,
 };
+
+const WEEK_KEY_PATTERN = /^\d{4}-W([1-9]|[1-3]\d|4[0-8])$/;
+
+/** Builds the canonical weekly deferral bucket key: `${seasonYear}-W${week}`. */
+export function formatDeferredInboxWeekKey(seasonYear: number, week: number): string {
+  const safeYear = Math.max(1950, Math.round(Number.isFinite(seasonYear) ? seasonYear : 2026));
+  const safeWeek = Math.max(1, Math.min(48, Math.round(Number.isFinite(week) ? week : 1)));
+  return `${safeYear}-W${safeWeek}`;
+}
+
+/** True when an item blocks advancing to Race Day or is a CRITICAL_BLOCKER. */
+export function isCriticalBlockerItem(item: GuidedInboxItem): boolean {
+  return item.isAdvanceBlocker || item.severity === 'CRITICAL_BLOCKER';
+}
+
+/** True strictly for non-blocking ROUTINE_REVIEW items. */
+export function isRoutineReviewOnlyDeferrable(item: GuidedInboxItem): boolean {
+  return item.isAdvanceBlocker === false && item.severity === 'ROUTINE_REVIEW';
+}
+
+/**
+ * True for every item eligible for non-critical auto-deferral:
+ * both ROUTINE_REVIEW and non-blocking HIGH_PRIORITY items.
+ * Never matches CRITICAL_BLOCKER or isAdvanceBlocker: true items.
+ */
+export function isDeferrableNonCriticalItem(item: GuidedInboxItem): boolean {
+  return item.isAdvanceBlocker === false && item.severity !== 'CRITICAL_BLOCKER';
+}
+
+/** Returns IDs of all non-blocking, non-critical items (ROUTINE_REVIEW + non-blocking HIGH_PRIORITY). */
+export function getDeferrableNonCriticalIds(items: GuidedInboxItem[]): string[] {
+  return items.filter(isDeferrableNonCriticalItem).map((item) => item.id);
+}
+
+/** Returns IDs of all non-blocking ROUTINE_REVIEW items only. */
+export function getRoutineReviewDeferrableIds(items: GuidedInboxItem[]): string[] {
+  return items.filter(isRoutineReviewOnlyDeferrable).map((item) => item.id);
+}
+
+/**
+ * Validates and normalizes a raw deferredInboxIdsByWeek record from persistence.
+ * Ensures keys match `${seasonYear}-W${week}`, IDs are unique non-empty strings,
+ * and empty buckets are omitted.
+ */
+export function sanitizeDeferredInboxIdsByWeek(
+  raw: unknown
+): { sanitized: DeferredInboxIdsByWeek; repairedCount: number } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { sanitized: {}, repairedCount: raw === undefined || raw === null ? 0 : 1 };
+  }
+  const record = raw as Record<string, unknown>;
+  const sanitized: DeferredInboxIdsByWeek = {};
+  let repairedCount = 0;
+
+  for (const [key, value] of Object.entries(record)) {
+    if (!WEEK_KEY_PATTERN.test(key) || !Array.isArray(value)) {
+      repairedCount += 1;
+      continue;
+    }
+    const seen = new Set<string>();
+    const cleanIds: string[] = [];
+    for (const entry of value) {
+      if (typeof entry === 'string' && entry.trim().length > 0) {
+        const trimmed = entry.trim();
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          cleanIds.push(trimmed);
+        } else {
+          repairedCount += 1;
+        }
+      } else {
+        repairedCount += 1;
+      }
+    }
+    if (cleanIds.length > 0) {
+      sanitized[key] = cleanIds;
+    } else if (value.length > 0) {
+      repairedCount += 1;
+    }
+  }
+
+  return { sanitized, repairedCount };
+}
 
 function formatRoleLabel(role: string): string {
   return role
@@ -71,11 +159,9 @@ function formatRegionLabel(region: string): string {
   return region.replace(/_/g, ' ');
 }
 
-/**
- * Scans active state across all existing modules and emits a deduplicated,
- * severity-sorted queue of GuidedInboxItem entries.
- */
-export function buildGuidedWeeklyInbox(input: BuildGuidedInboxInput): GuidedInboxItem[] {
+function collectRawGuidedInboxItems(
+  input: Omit<BuildGuidedInboxInput, 'deferredInboxIdsByWeek'>
+): GuidedInboxItem[] {
   const {
     currentWeek,
     horses,
@@ -364,6 +450,47 @@ export function buildGuidedWeeklyInbox(input: BuildGuidedInboxInput): GuidedInbo
   });
 
   return items;
+}
+
+/**
+ * Evaluates active and deferred inbox items for the current week, ensuring
+ * CRITICAL_BLOCKER / isAdvanceBlocker items are never suppressed by deferrals.
+ */
+export function buildGuidedInboxSummary(input: BuildGuidedInboxInput): GuidedInboxSummary {
+  const allItems = collectRawGuidedInboxItems(input);
+  const weekKey = formatDeferredInboxWeekKey(input.seasonYear, input.currentWeek);
+  const rawDeferredIds = input.deferredInboxIdsByWeek?.[weekKey] ?? [];
+  const deferredSet = new Set(rawDeferredIds);
+
+  const activeItems: GuidedInboxItem[] = [];
+  const deferredIdsThisWeek: string[] = [];
+
+  for (const item of allItems) {
+    if (!isCriticalBlockerItem(item) && deferredSet.has(item.id)) {
+      deferredIdsThisWeek.push(item.id);
+    } else {
+      activeItems.push(item);
+    }
+  }
+
+  return {
+    activeItems,
+    allItems,
+    deferredIdsThisWeek,
+    deferredCountThisWeek: deferredIdsThisWeek.length,
+    blockerCount: activeItems.filter(isCriticalBlockerItem).length,
+    deferrableNonCriticalCount: activeItems.filter(isDeferrableNonCriticalItem).length,
+    routineReviewDeferrableCount: activeItems.filter(isRoutineReviewOnlyDeferrable).length,
+  };
+}
+
+/**
+ * Scans active state across all existing modules and emits a deduplicated,
+ * severity-sorted queue of active GuidedInboxItem entries. Excludes non-critical
+ * IDs present in the current week's `deferredInboxIdsByWeek` bucket when supplied.
+ */
+export function buildGuidedWeeklyInbox(input: BuildGuidedInboxInput): GuidedInboxItem[] {
+  return buildGuidedInboxSummary(input).activeItems;
 }
 
 function clampMetric(value: number, fallback: number): number {

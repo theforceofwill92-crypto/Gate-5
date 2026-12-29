@@ -4,8 +4,9 @@
  * and bespoke Championship / Head-to-Head Match Race promotions.
  */
 
+import type { HorseAptitudes } from './aptitudesAndTracks';
 import type { TravelRegion } from './expansion';
-import type { Discipline, SurfaceType } from './racing';
+import type { Discipline, RunningStyle, SurfaceType } from './racing';
 
 export type PedigreeGrade =
   | 'BLUE_HEN_A+'
@@ -35,6 +36,16 @@ export interface AuctionLot {
   highBidderSyndicateId: string | null;
   bidCount: number;
   status: AuctionLotStatus;
+  /** Projected S–G aptitude matrix inherited from sire and dam lines. */
+  projectedAptitudes?: HorseAptitudes;
+  /** Pedigree cross synergy classification. */
+  nickRating?: 'GOLD_NICK' | 'SOLID_CROSS' | 'OUTCROSS';
+  /** Compact aptitude inheritance highlight label. */
+  inheritanceSummary?: string;
+  /** Inherited optimal race distance in furlongs. */
+  optimalDistanceFurlongs?: number;
+  /** Inherited running style. */
+  runningStyle?: RunningStyle;
 }
 
 export interface AuctionBidEvent {

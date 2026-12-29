@@ -36,6 +36,10 @@ import type {
   TrackRecordCheckResult,
   TrackRecordEntry,
 } from '../types/renewalsAndRecords';
+import {
+  computeAptitudeRaceScaling,
+  deriveDeterministicAptitudes,
+} from '../types/aptitudesAndTracks';
 import type {
   Discipline,
   GoingCondition,
@@ -357,6 +361,20 @@ function computeGoingSuitability(horse: Horse, going: GoingCondition, surface: R
   return bonus;
 }
 
+function getHorseAptitudes(horse: Horse) {
+  return (
+    horse.aptitudes ??
+    deriveDeterministicAptitudes({
+      id: horse.id,
+      discipline: horse.discipline,
+      preferredSurface: horse.preferredSurface,
+      optimalDistanceFurlongs: horse.optimalDistanceFurlongs,
+      runningStyle: horse.runningStyle,
+      stats: horse.stats,
+    })
+  );
+}
+
 /**
  * Formats a margin in horse lengths into classic racing terminology.
  */
@@ -444,12 +462,20 @@ export function calculateMorningLineOdds(
     const soundnessFactor = horse.stats.soundness < 70 ? -4.5 : 0;
     const travelFatigue = shippingFatigueByHorseId[horse.id] ?? 0;
     const fatigueFactor = travelFatigue > 0 ? -(travelFatigue / 100) * 6.5 : 0;
+    const aptScale = computeAptitudeRaceScaling(getHorseAptitudes(horse), {
+      surface: racecourse.surface,
+      distanceFurlongs: race.distanceFurlongs,
+      runningStyle: horse.runningStyle,
+      discipline: race.discipline,
+    });
+    const aptitudeBonus = (aptScale.speedMultiplier - 1) * 90;
 
     const powerRating =
       coreStats * 0.68 +
       formScore * 0.18 +
       actorSkill * 0.14 +
-      goingBonus -
+      goingBonus +
+      aptitudeBonus -
       distPenalty +
       soundnessFactor +
       fatigueFactor;
@@ -670,10 +696,17 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
 
       const h = r.horse;
       const baseSecPerFurlong = BASE_FURLONG_SECONDS[discipline];
+      const aptScale = computeAptitudeRaceScaling(getHorseAptitudes(h), {
+        surface: racecourse.surface,
+        distanceFurlongs: totalDistance,
+        runningStyle: h.runningStyle,
+        discipline,
+      });
       let status: RunnerTickStatus = 'RUNNING';
       let speedFactor =
         (0.9 + (h.stats.speed * 0.62 + h.stats.heart * 0.16 + r.actor.skill * 0.22) / 560) *
-        GOING_SPEED_MODIFIER[going];
+        GOING_SPEED_MODIFIER[going] *
+        aptScale.speedMultiplier;
 
       // Preferred going & distance fit bonus
       const suitBonus = computeGoingSuitability(h, going, racecourse.surface) * 0.004;
@@ -700,18 +733,19 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
       const bugSpeedBonus = bugAllowanceLbs * 0.0018;
       speedFactor += weightAdjustment + bugSpeedBonus - soundnessPenalty - accelDrag;
 
-      // Running-style pace dynamics
+      // Running-style pace dynamics scaled by matched letter-grade aptitudes
       let staminaDrain = 100 / (totalDistance * (discipline === 'QUARTER_HORSE' ? 1.55 : 1.18));
       const bugStaminaScale = 1 - bugAllowanceLbs * 0.012;
       staminaDrain *=
         stepFurlongs *
         GOING_STAMINA_PENALTY[going] *
         (1 + (shippingFatigue / 100) * 0.34) *
-        bugStaminaScale;
+        bugStaminaScale *
+        aptScale.staminaBurnMultiplier;
 
       if (h.runningStyle === 'FRONT_RUNNER') {
         if (progress < 0.35) {
-          speedFactor += 0.032 * paceMultiplier;
+          speedFactor += 0.032 * paceMultiplier * aptScale.lateKickMultiplier;
           staminaDrain *= 1.24 * paceMultiplier;
         } else if (isFinalTwoFurlongs) {
           speedFactor -= paceHeat === 'HOT' ? 0.042 : 0.015;
@@ -721,14 +755,14 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
           speedFactor += 0.008;
           staminaDrain *= 1.02;
         } else if (isFinalTwoFurlongs) {
-          speedFactor += 0.018;
+          speedFactor += 0.018 * aptScale.lateKickMultiplier;
         }
       } else if (h.runningStyle === 'CLOSER') {
         if (progress < 0.55) {
           speedFactor -= 0.018;
           staminaDrain *= 0.84;
         } else if (isFinalTwoFurlongs) {
-          speedFactor += paceHeat === 'HOT' ? 0.052 : 0.034;
+          speedFactor += (paceHeat === 'HOT' ? 0.052 : 0.034) * aptScale.lateKickMultiplier;
           if (remainingAfter <= 1.5 && r.energy > 28 && rng() < 0.35) {
             const kickEvent: RaceSimulationEvent = {
               furlong: marker,
@@ -748,7 +782,7 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
           speedFactor -= 0.028;
           staminaDrain *= 0.78;
         } else if (isFinalTwoFurlongs) {
-          speedFactor += paceHeat === 'HOT' ? 0.068 : 0.046;
+          speedFactor += (paceHeat === 'HOT' ? 0.068 : 0.046) * aptScale.lateKickMultiplier;
         }
       }
 
@@ -892,7 +926,7 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
 
       // Slight stride randomness
       speedFactor += (rng() - 0.5) * 0.032;
-      speedFactor = clamp(speedFactor, 0.72, 1.18);
+      speedFactor = clamp(speedFactor, 0.62, 1.18);
 
       const stepSeconds = round2((baseSecPerFurlong * stepFurlongs) / speedFactor);
       const stepFeet = stepFurlongs * FURLONG_FEET + (isTurnPhase && r.lane > 1 ? (r.lane - 1) * 4.5 * stepFurlongs : 0);

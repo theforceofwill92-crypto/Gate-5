@@ -79,6 +79,28 @@ const LOT_STATUS_STYLE: Record<AuctionLotStatus, string> = {
   RNA_PASSED: 'bg-stone-700 text-stone-100 border-stone-500',
 };
 
+const NICK_STYLE: Record<'GOLD_NICK' | 'SOLID_CROSS' | 'OUTCROSS', { label: string; cls: string }> = {
+  GOLD_NICK: {
+    label: 'GOLD NICK',
+    cls: 'bg-[#c59b27] text-[#0f291e] border-[#ddb74b]',
+  },
+  SOLID_CROSS: {
+    label: 'SOLID CROSS',
+    cls: 'bg-[#e4f0e9] text-[#1e6f4e] border-[#1e6f4e]/40',
+  },
+  OUTCROSS: {
+    label: 'OUTCROSS',
+    cls: 'bg-[#efeadd] text-[#5e5a50] border-[#cfc6b0]',
+  },
+};
+
+function gradeChipCls(grade: string): string {
+  if (grade === 'S') return 'bg-[#c59b27] text-[#0f291e]';
+  if (grade === 'A') return 'bg-[#1e6f4e] text-[#f8f5ee]';
+  if (grade === 'B' || grade === 'C') return 'bg-[#ede8dc] text-[#0f291e]';
+  return 'bg-[#f2e2e0] text-[#7a3931]';
+}
+
 function getFormatBounds(format: MatchEventFormat): { min: number; max: number; helper: string } {
   if (format === 'HEAD_TO_HEAD_MATCH') {
     return { min: 2, max: 2, helper: 'Select exactly 2 active runners.' };
@@ -519,6 +541,27 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                                 <p className="font-mono text-[10px] text-[#7a7364]">
                                   {lot.discipline.replace('_', ' ')} · {lot.homeRegion.replace('_', ' ')}
                                 </p>
+                                {lot.projectedAptitudes && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1 font-mono text-[9px]">
+                                    <span className={`rounded px-1.5 py-0.5 font-bold ${gradeChipCls(lot.projectedAptitudes.surfaceGrades.TURF)}`}>
+                                      TRF {lot.projectedAptitudes.surfaceGrades.TURF}
+                                    </span>
+                                    <span className={`rounded px-1.5 py-0.5 font-bold ${gradeChipCls(lot.projectedAptitudes.surfaceGrades.DIRT)}`}>
+                                      DRT {lot.projectedAptitudes.surfaceGrades.DIRT}
+                                    </span>
+                                    <span className={`rounded px-1.5 py-0.5 font-bold ${gradeChipCls(lot.projectedAptitudes.distanceGrades.MILE)}`}>
+                                      MIL {lot.projectedAptitudes.distanceGrades.MILE}
+                                    </span>
+                                    <span className={`rounded px-1.5 py-0.5 font-bold ${gradeChipCls(lot.projectedAptitudes.distanceGrades.INTERMEDIATE)}`}>
+                                      INT {lot.projectedAptitudes.distanceGrades.INTERMEDIATE}
+                                    </span>
+                                  </div>
+                                )}
+                                {lot.inheritanceSummary && (
+                                  <p className="font-mono text-[9px] text-[#8c6b14] mt-0.5">
+                                    {lot.inheritanceSummary}
+                                  </p>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 space-y-1">
                                 <div>
@@ -535,6 +578,15 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                                     {VET_SCOPE_LABELS[lot.vetScopeStatus]}
                                   </span>
                                 </div>
+                                {lot.nickRating && (
+                                  <div>
+                                    <span
+                                      className={`inline-block rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold ${NICK_STYLE[lot.nickRating].cls}`}
+                                    >
+                                      {NICK_STYLE[lot.nickRating].label}
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                                 <span className="font-bold text-[#0f291e]">
@@ -697,6 +749,42 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                       <span>Conformation: {spotlightLot.conformationScore}/100</span>
                       <span>{VET_SCOPE_LABELS[spotlightLot.vetScopeStatus]}</span>
                     </div>
+
+                    {spotlightLot.projectedAptitudes && (
+                      <div className="rounded-xl border border-[#c59b27]/35 bg-[#091b13] p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[9px] uppercase tracking-widest text-[#ddb74b]">
+                            Projected Aptitudes (S–G)
+                          </span>
+                          {spotlightLot.nickRating && (
+                            <span
+                              className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold ${NICK_STYLE[spotlightLot.nickRating].cls}`}
+                            >
+                              {NICK_STYLE[spotlightLot.nickRating].label}
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 font-mono text-[10px] text-center">
+                          <span className={`rounded py-1 font-bold ${gradeChipCls(spotlightLot.projectedAptitudes.surfaceGrades.TURF)}`}>
+                            TRF {spotlightLot.projectedAptitudes.surfaceGrades.TURF}
+                          </span>
+                          <span className={`rounded py-1 font-bold ${gradeChipCls(spotlightLot.projectedAptitudes.surfaceGrades.DIRT)}`}>
+                            DRT {spotlightLot.projectedAptitudes.surfaceGrades.DIRT}
+                          </span>
+                          <span className={`rounded py-1 font-bold ${gradeChipCls(spotlightLot.projectedAptitudes.distanceGrades.SPRINT)}`}>
+                            SPR {spotlightLot.projectedAptitudes.distanceGrades.SPRINT}
+                          </span>
+                          <span className={`rounded py-1 font-bold ${gradeChipCls(spotlightLot.projectedAptitudes.distanceGrades.LONG)}`}>
+                            LNG {spotlightLot.projectedAptitudes.distanceGrades.LONG}
+                          </span>
+                        </div>
+                        {spotlightLot.inheritanceSummary && (
+                          <p className="font-mono text-[10px] text-[#ddb74b]/90 text-center">
+                            {spotlightLot.inheritanceSummary}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {spotlightLot.status !== 'SOLD' && spotlightLot.status !== 'RNA_PASSED' ? (
                       <div className="grid grid-cols-2 gap-2 pt-1">

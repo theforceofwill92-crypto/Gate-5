@@ -4,11 +4,35 @@
  * deadline countdown, and ACHIEVED/FAILED status seal on the Executive Desk.
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Award, CheckCircle2, Clock, Compass, Flag, RotateCcw, XCircle } from 'lucide-react';
 import { useCommissioner } from '../context/CommissionerContext';
 import { evaluateScenarioProgress } from '../engine/scenarioEngine';
 import type { ScenarioDifficulty, ScenarioId } from '../types/scenarios';
+import { ScenarioRecapModal } from './ScenarioRecapModal';
+
+const RECAP_DISMISSED_STORAGE_KEY = 'ttc_dismissed_scenario_recaps_v1';
+
+const readDismissedRecapKeys = (): string[] => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return [];
+    const raw = window.sessionStorage.getItem(RECAP_DISMISSED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeDismissedRecapKeys = (keys: string[]): void => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    window.sessionStorage.setItem(RECAP_DISMISSED_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    // Ignore storage unavailability in restricted contexts.
+  }
+};
 
 export interface ScenarioChallengeCardProps {
   scenarioId: ScenarioId;
@@ -101,6 +125,24 @@ export const ScenarioChallengeCard: React.FC<ScenarioChallengeCardProps> = ({
 
   const { scenario, status, completionPct, completedCount, totalObjectives, seasonsRemainingLabel, objectives } = evaluation;
 
+  const settledKey =
+    status !== 'IN_PROGRESS' ? `${scenarioId}_${status}_${seasonYear}` : null;
+  const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => readDismissedRecapKeys());
+  const [manualRecapOpen, setManualRecapOpen] = useState(false);
+
+  const isRecapOpen =
+    status !== 'IN_PROGRESS' &&
+    (manualRecapOpen || (settledKey !== null && !dismissedKeys.includes(settledKey)));
+
+  const handleCloseRecap = () => {
+    setManualRecapOpen(false);
+    if (settledKey !== null && !dismissedKeys.includes(settledKey)) {
+      const next = [...dismissedKeys, settledKey];
+      setDismissedKeys(next);
+      writeDismissedRecapKeys(next);
+    }
+  };
+
   return (
     <section
       aria-label="Active Commissioner Scenario Objectives"
@@ -152,6 +194,20 @@ export const ScenarioChallengeCard: React.FC<ScenarioChallengeCardProps> = ({
             </p>
             <p className="text-base font-bold text-[#0f291e] tabular-nums">{completionPct}%</p>
           </div>
+          {status !== 'IN_PROGRESS' && (
+            <button
+              type="button"
+              onClick={() => setManualRecapOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
+                status === 'ACHIEVED'
+                  ? 'border border-[#1e6f4e] bg-[#e4f0e9] text-[#1e6f4e] hover:bg-[#d2e7da]'
+                  : 'border border-[#8b2635] bg-[#f7e4e7] text-[#8b2635] hover:bg-[#efd0d5]'
+              }`}
+            >
+              <Award className="h-3 w-3" />
+              View Recap
+            </button>
+          )}
           {onChangeScenario && (
             <button
               type="button"
@@ -201,6 +257,18 @@ export const ScenarioChallengeCard: React.FC<ScenarioChallengeCardProps> = ({
           </div>
         ))}
       </div>
+
+      <ScenarioRecapModal
+        open={isRecapOpen}
+        evaluation={evaluation}
+        seasonYear={seasonYear}
+        currentWeek={currentWeek}
+        treasury={treasury}
+        publicTrust={publicTrust}
+        horseWelfareRating={horseWelfareRating}
+        onClose={handleCloseRecap}
+        onChangeScenario={onChangeScenario}
+      />
     </section>
   );
 };

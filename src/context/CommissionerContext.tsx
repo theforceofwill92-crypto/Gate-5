@@ -16,6 +16,21 @@ import React, {
 } from 'react';
 import { createStarterRosterSnapshot } from '../data/starterRoster';
 import {
+  applyCalendarPreset,
+  buildAutoEntriesForFixture,
+  DEFAULT_CALENDAR_PRESET_ID,
+  getCalendarPresetById,
+  recalculatePostTimeSlots,
+  type ApplyCalendarPresetResult,
+  type CalendarPresetId,
+} from '../data/calendarPresets';
+import {
+  simulateRemainingSeason,
+  type SeasonSimMode,
+  type SeasonSimResult,
+} from '../engine/seasonSimEngine';
+import { inheritHorseAptitudes } from '../engine/pedigreeInheritanceEngine';
+import {
   calculateWeeklyFinancialReport,
   formatUsd,
   type WeeklyFinancialReport,
@@ -149,10 +164,18 @@ import {
 } from '../engine/worldCupNamingEngine';
 import {
   appendExecutiveSnapshot,
+  buildGuidedInboxSummary,
   createBaselineExecutiveSnapshot,
+  formatDeferredInboxWeekKey,
   formatExecutiveWeekLabel,
+  getDeferrableNonCriticalIds,
+  isRoutineReviewOnlyDeferrable,
 } from '../engine/executiveInboxEngine';
-import type { WeeklyExecutiveSnapshot } from '../types/executiveInbox';
+import { playStewardGavel, unlockAudio } from '../engine/soundEngine';
+import type {
+  DeferredInboxIdsByWeek,
+  WeeklyExecutiveSnapshot,
+} from '../types/executiveInbox';
 import type {
   AftercareEndowmentState,
   AftercarePlacement,
@@ -404,6 +427,8 @@ export interface CommissionerState {
   namingAssets: NamingRightsAsset[];
   namingBids: NamingRightsBid[];
   executiveHistory: WeeklyExecutiveSnapshot[];
+  deferredInboxIdsByWeek: DeferredInboxIdsByWeek;
+  activeCalendarPresetId: CalendarPresetId;
 }
 
 export interface CommissionerContextValue extends CommissionerState {
@@ -576,6 +601,39 @@ export interface CommissionerContextValue extends CommissionerState {
   };
   awardNamingRightsBid: (bidId: string) => { ok: boolean; error?: string };
   rejectNamingRightsBid: (bidId: string) => void;
+  autoDeferNonCriticalInboxItems: () => number;
+  restoreDeferredInboxItems: () => number;
+  updateScheduledFixture: (
+    raceId: string,
+    patch: {
+      week?: number;
+      racecourseId?: string;
+      distanceFurlongs?: number;
+      grade?: ScheduledRace['grade'];
+      purse?: number;
+      isTripleCrownLeg?: boolean;
+      name?: string;
+    }
+  ) => { ok: boolean; error?: string };
+  addCustomFixture: (fixture: {
+    week: number;
+    name: string;
+    grade: ScheduledRace['grade'];
+    discipline: Discipline;
+    racecourseId: string;
+    distanceFurlongs: number;
+    purse: number;
+    isTripleCrownLeg?: boolean;
+  }) => { ok: boolean; raceId?: string; error?: string };
+  removeScheduledFixture: (raceId: string) => { ok: boolean; error?: string };
+  applySeasonalCalendarPreset: (presetId: CalendarPresetId) => ApplyCalendarPresetResult;
+  simulateFullSeason: (mode: SeasonSimMode) => SeasonSimResult;
+  registerStudMating: (params: {
+    sireId: string;
+    damId: string;
+    foalName: string;
+    sex: 'COLT' | 'FILLY';
+  }) => { ok: boolean; horse?: Horse; error?: string };
   storageError: string | null;
   clearStorageError: () => void;
   saveToSlot: (slot: SaveSlotId) => SaveWriteResult;
@@ -827,6 +885,8 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
         boardConfidenceOffset: 0,
       }),
     ],
+    deferredInboxIdsByWeek: {},
+    activeCalendarPresetId: DEFAULT_CALENDAR_PRESET_ID,
     lastDiagnostics: [
       {
         key: 'boot',
@@ -1029,6 +1089,8 @@ function validateImportedState(parsed: unknown): CommissionerState | null {
     namingAssets: audited.namingAssets,
     namingBids: audited.namingBids,
     executiveHistory: audited.executiveHistory,
+    deferredInboxIdsByWeek: audited.deferredInboxIdsByWeek,
+    activeCalendarPresetId: audited.activeCalendarPresetId,
     lastDiagnostics: audited.diagnostics,
   };
 }
@@ -3145,6 +3207,8 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       namingAssets: audited.namingAssets,
       namingBids: audited.namingBids,
       executiveHistory: audited.executiveHistory,
+      deferredInboxIdsByWeek: audited.deferredInboxIdsByWeek,
+      activeCalendarPresetId: audited.activeCalendarPresetId,
       lastDiagnostics: audited.diagnostics,
       lastSavedAt: new Date().toISOString(),
     }));
@@ -4583,6 +4647,517 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     }));
   }, []);
 
+  const autoDeferNonCriticalInboxItems = useCallback((): number => {
+    const snap = latestStateRef.current;
+    const summary = buildGuidedInboxSummary({
+      seasonYear: snap.seasonYear,
+      currentWeek: snap.currentWeek,
+      horses: snap.horses,
+      racecourses: snap.racecourses,
+      schedule: snap.schedule,
+      vetRecords: snap.vetRecords,
+      protestCases: snap.protestCases,
+      dopingSamples: snap.dopingSamples,
+      integrityCases: snap.integrityCases,
+      oddsAlerts: snap.oddsAlerts,
+      weatherFronts: snap.weatherFronts,
+      laborGuilds: snap.laborGuilds,
+      licenseRequests: snap.licenseRequests,
+      postTimeSlots: snap.postTimeSlots,
+      pressSessions: snap.pressSessions,
+      renewalTalks: snap.renewalTalks,
+      summitResolutions: snap.summitResolutions,
+      deferredInboxIdsByWeek: snap.deferredInboxIdsByWeek,
+    });
+    const newlyDeferrableIds = getDeferrableNonCriticalIds(summary.activeItems);
+    if (newlyDeferrableIds.length === 0) return 0;
+
+    const routineCount = summary.activeItems.filter(isRoutineReviewOnlyDeferrable).length;
+    const highPriorityCount = newlyDeferrableIds.length - routineCount;
+    const weekKey = formatDeferredInboxWeekKey(snap.seasonYear, snap.currentWeek);
+    const nowIso = new Date().toISOString();
+
+    unlockAudio();
+    playStewardGavel();
+
+    setState((prev) => {
+      const prevBucket = prev.deferredInboxIdsByWeek[weekKey] ?? [];
+      const mergedSet = new Set([...prevBucket, ...newlyDeferrableIds]);
+      const nextDeferredMap: DeferredInboxIdsByWeek = {
+        ...prev.deferredInboxIdsByWeek,
+        [weekKey]: Array.from(mergedSet),
+      };
+      const detailParts: string[] = [];
+      if (routineCount > 0) detailParts.push(`${routineCount} routine review`);
+      if (highPriorityCount > 0) detailParts.push(`${highPriorityCount} non-blocking priority`);
+      const newsEntry: NewsItem = {
+        id: `news_defer_${prev.seasonYear}_${prev.currentWeek}_${Date.now()}`,
+        seasonYear: prev.seasonYear,
+        week: prev.currentWeek,
+        category: 'STEWARDS',
+        headline: `Deferred ${newlyDeferrableIds.length} Non-Critical Docket Item${newlyDeferrableIds.length === 1 ? '' : 's'} (W${prev.currentWeek})`,
+        body: `Commissioner auto-deferred ${detailParts.join(' and ')} item(s) for Season ${prev.seasonYear}, Week ${prev.currentWeek}. Critical blockers remain active; underlying regulatory records are preserved.`,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        deferredInboxIdsByWeek: nextDeferredMap,
+        newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: nowIso,
+      };
+    });
+
+    return newlyDeferrableIds.length;
+  }, []);
+
+  const restoreDeferredInboxItems = useCallback((): number => {
+    const snap = latestStateRef.current;
+    const weekKey = formatDeferredInboxWeekKey(snap.seasonYear, snap.currentWeek);
+    const existingIds = snap.deferredInboxIdsByWeek[weekKey] ?? [];
+    if (existingIds.length === 0) return 0;
+
+    const nowIso = new Date().toISOString();
+    unlockAudio();
+    playStewardGavel();
+
+    setState((prev) => {
+      const nextMap: DeferredInboxIdsByWeek = { ...prev.deferredInboxIdsByWeek };
+      delete nextMap[weekKey];
+      const newsEntry: NewsItem = {
+        id: `news_restore_defer_${prev.seasonYear}_${prev.currentWeek}_${Date.now()}`,
+        seasonYear: prev.seasonYear,
+        week: prev.currentWeek,
+        category: 'STEWARDS',
+        headline: `Restored ${existingIds.length} Deferred Docket Item${existingIds.length === 1 ? '' : 's'} (W${prev.currentWeek})`,
+        body: `Commissioner returned ${existingIds.length} previously deferred non-critical item(s) to the active Week ${prev.currentWeek} Executive Inbox for review.`,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        deferredInboxIdsByWeek: nextMap,
+        newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: nowIso,
+      };
+    });
+
+    return existingIds.length;
+  }, []);
+
+  const updateScheduledFixture = useCallback(
+    (
+      raceId: string,
+      patch: {
+        week?: number;
+        racecourseId?: string;
+        distanceFurlongs?: number;
+        grade?: ScheduledRace['grade'];
+        purse?: number;
+        isTripleCrownLeg?: boolean;
+        name?: string;
+      }
+    ): { ok: boolean; error?: string } => {
+      const snap = latestStateRef.current;
+      const target = snap.schedule.find((r) => r.id === raceId);
+      if (!target) {
+        return { ok: false, error: 'Fixture not found.' };
+      }
+      if (target.results.length > 0 || target.week < snap.currentWeek) {
+        return { ok: false, error: 'Only upcoming unrun fixtures can be modified.' };
+      }
+      if (patch.racecourseId) {
+        const course = snap.racecourses.find((c) => c.id === patch.racecourseId);
+        if (!course) {
+          return { ok: false, error: 'Selected racecourse not found.' };
+        }
+        if (course.discipline !== target.discipline) {
+          return {
+            ok: false,
+            error: `${course.name} does not host ${target.discipline.replace('_', ' ')} fixtures.`,
+          };
+        }
+      }
+
+      const nextWeek =
+        patch.week !== undefined
+          ? Math.max(snap.currentWeek, Math.min(48, Math.round(patch.week)))
+          : target.week;
+      const nextCourseId = patch.racecourseId ?? target.racecourseId;
+      const nextDistance =
+        patch.distanceFurlongs !== undefined && Number.isFinite(patch.distanceFurlongs)
+          ? Math.max(1.5, Math.min(36, patch.distanceFurlongs))
+          : target.distanceFurlongs;
+      const nextPurse =
+        patch.purse !== undefined && Number.isFinite(patch.purse)
+          ? Math.max(50_000, Math.round(patch.purse))
+          : target.purse;
+      const nextName =
+        patch.name !== undefined && patch.name.trim().length >= 3
+          ? patch.name.trim()
+          : target.name;
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const nextSchedule = prev.schedule
+          .map((r) =>
+            r.id === raceId
+              ? {
+                  ...r,
+                  week: nextWeek,
+                  racecourseId: nextCourseId,
+                  distanceFurlongs: nextDistance,
+                  grade: patch.grade ?? r.grade,
+                  purse: nextPurse,
+                  isTripleCrownLeg: patch.isTripleCrownLeg ?? r.isTripleCrownLeg,
+                  name: nextName,
+                }
+              : r
+          )
+          .sort((a, b) => a.week - b.week || b.purse - a.purse);
+
+        const nextSlots = recalculatePostTimeSlots(
+          nextSchedule,
+          prev.postTimeSlots,
+          prev.racecourses,
+          prev.broadcastPartners
+        );
+        const courseName =
+          prev.racecourses.find((c) => c.id === nextCourseId)?.name ?? nextCourseId;
+
+        const newsEntry: NewsItem = {
+          id: `news_fix_edit_${raceId}_${Date.now()}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'ECONOMY',
+          headline: `Calendar Amended: ${nextName} (W${nextWeek})`,
+          body: `Updated fixture at ${courseName} (${nextDistance}f, ${formatUsd(nextPurse)}). Broadcast post-time clashes recalculated.`,
+          timestamp: nowIso,
+        };
+
+        return {
+          ...prev,
+          schedule: nextSchedule,
+          postTimeSlots: nextSlots,
+          newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true };
+    },
+    []
+  );
+
+  const addCustomFixture = useCallback(
+    (fixture: {
+      week: number;
+      name: string;
+      grade: ScheduledRace['grade'];
+      discipline: Discipline;
+      racecourseId: string;
+      distanceFurlongs: number;
+      purse: number;
+      isTripleCrownLeg?: boolean;
+    }): { ok: boolean; raceId?: string; error?: string } => {
+      const snap = latestStateRef.current;
+      const trimmed = fixture.name.trim();
+      if (trimmed.length < 3) {
+        return { ok: false, error: 'Fixture name must be at least 3 characters.' };
+      }
+      const course = snap.racecourses.find((c) => c.id === fixture.racecourseId);
+      if (!course) {
+        return { ok: false, error: 'Select a valid sanctioned racecourse.' };
+      }
+      const safeWeek = Math.max(snap.currentWeek, Math.min(48, Math.round(fixture.week)));
+      const newId = `race_custom_y${snap.seasonYear}_w${safeWeek}_${Date.now()}`;
+      const newRace: ScheduledRace = {
+        id: newId,
+        week: safeWeek,
+        name: trimmed,
+        grade: fixture.grade,
+        discipline: fixture.discipline,
+        racecourseId: course.id,
+        distanceFurlongs: Math.max(1.5, Math.min(36, fixture.distanceFurlongs)),
+        purse: Math.max(50_000, Math.round(fixture.purse)),
+        isTripleCrownLeg: Boolean(fixture.isTripleCrownLeg),
+        entries: buildAutoEntriesForFixture({
+          discipline: fixture.discipline,
+          horses: snap.horses,
+          humans: snap.humans,
+          maxFieldSize: fixture.grade === 'G1' ? 10 : 8,
+          seed: safeWeek * 31 + snap.schedule.length * 7,
+        }),
+        results: [],
+        inquiryTriggered: false,
+      };
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => {
+        const nextSchedule = [...prev.schedule, newRace].sort(
+          (a, b) => a.week - b.week || b.purse - a.purse
+        );
+        const nextSlots = recalculatePostTimeSlots(
+          nextSchedule,
+          prev.postTimeSlots,
+          prev.racecourses,
+          prev.broadcastPartners
+        );
+        const newsEntry: NewsItem = {
+          id: `news_fix_add_${newId}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'ECONOMY',
+          headline: `New Fixture Added: ${newRace.name} (W${safeWeek})`,
+          body: `Added ${newRace.grade} ${newRace.discipline.replace('_', ' ')} race at ${course.name} with purse ${formatUsd(newRace.purse)}.`,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          schedule: nextSchedule,
+          postTimeSlots: nextSlots,
+          newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true, raceId: newId };
+    },
+    []
+  );
+
+  const removeScheduledFixture = useCallback((raceId: string): { ok: boolean; error?: string } => {
+    const snap = latestStateRef.current;
+    const target = snap.schedule.find((r) => r.id === raceId);
+    if (!target) return { ok: false, error: 'Fixture not found.' };
+    if (target.results.length > 0 || target.week < snap.currentWeek) {
+      return { ok: false, error: 'Cannot remove completed or past fixtures.' };
+    }
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const nextSchedule = prev.schedule.filter((r) => r.id !== raceId);
+      const validIds = new Set(nextSchedule.map((r) => r.id));
+      const nextPrepSeries = prev.prepSeries.map((s) => ({
+        ...s,
+        prepRaceIds: s.prepRaceIds.filter((id) => validIds.has(id)),
+      }));
+      const nextPrepStandings = recomputePrepStandings(
+        nextPrepSeries,
+        nextSchedule,
+        prev.horses,
+        prev.racecourses
+      );
+      const nextSlots = recalculatePostTimeSlots(
+        nextSchedule,
+        prev.postTimeSlots,
+        prev.racecourses,
+        prev.broadcastPartners
+      );
+      return {
+        ...prev,
+        schedule: nextSchedule,
+        prepSeries: nextPrepSeries,
+        prepStandings: nextPrepStandings,
+        postTimeSlots: nextSlots,
+        lastSavedAt: nowIso,
+      };
+    });
+    return { ok: true };
+  }, []);
+
+  const applySeasonalCalendarPreset = useCallback(
+    (presetId: CalendarPresetId): ApplyCalendarPresetResult => {
+      const snap = latestStateRef.current;
+      const result = applyCalendarPreset({
+        presetId,
+        mode: 'REPLACE_UNRUN_FUTURE_WEEKS',
+        seasonYear: snap.seasonYear,
+        currentWeek: snap.currentWeek,
+        schedule: snap.schedule,
+        racecourses: snap.racecourses,
+        horses: snap.horses,
+        humans: snap.humans,
+        postTimeSlots: snap.postTimeSlots,
+        broadcastPartners: snap.broadcastPartners,
+        prepSeries: snap.prepSeries,
+      });
+      const presetMeta = getCalendarPresetById(presetId);
+      const nowIso = new Date().toISOString();
+      unlockAudio();
+      playStewardGavel();
+
+      setState((prev) => {
+        const newsEntry: NewsItem = {
+          id: `news_preset_${presetId}_${Date.now()}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'HERITAGE',
+          headline: `Calendar Preset Loaded: ${presetMeta.title}`,
+          body: `Preserved ${result.preservedCount} completed/past fixture(s), swapped ${result.replacedCount} unrun upcoming race(s) for ${result.addedCount} preset fixtures, and rebuilt broadcast slots & prep trails.`,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          activeCalendarPresetId: result.presetId,
+          schedule: result.schedule,
+          postTimeSlots: result.postTimeSlots,
+          prepSeries: result.prepSeries,
+          prepStandings: result.prepStandings,
+          newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return result;
+    },
+    []
+  );
+
+  const simulateFullSeason = useCallback((mode: SeasonSimMode): SeasonSimResult => {
+    const snap = latestStateRef.current;
+    const simResult = simulateRemainingSeason(snap, { mode });
+    const nowIso = new Date().toISOString();
+    unlockAudio();
+    playStewardGavel();
+
+    setState((prev) => {
+      const p = simResult.updatedPatch;
+      const newsEntry: NewsItem = {
+        id: `news_sim_${simResult.simulatedSeasonYear}_${Date.now()}`,
+        seasonYear: p.seasonYear,
+        week: p.currentWeek,
+        category: simResult.stoppedEarly ? 'STEWARDS' : 'HERITAGE',
+        headline: simResult.stoppedEarly
+          ? `Season Fast-Forward Paused (Week ${simResult.stoppedAtWeek})`
+          : `Season ${simResult.simulatedSeasonYear} Completed · Grade ${simResult.seasonReportCard?.overallGrade ?? 'B'}`,
+        body: simResult.stoppedEarly
+          ? simResult.blockerReason ?? 'Critical blocker requires Commissioner ruling.'
+          : `Ran ${simResult.racesRun} race(s), generated ${formatUsd(simResult.totalHandleUsd)} handle (${simResult.netTreasuryDeltaUsd >= 0 ? '+' : ''}${formatUsd(simResult.netTreasuryDeltaUsd)} treasury), and rolled into Season ${p.seasonYear}.`,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        ...p,
+        newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: nowIso,
+      };
+    });
+
+    return simResult;
+  }, []);
+
+  const registerStudMating = useCallback(
+    (params: {
+      sireId: string;
+      damId: string;
+      foalName: string;
+      sex: 'COLT' | 'FILLY';
+    }): { ok: boolean; horse?: Horse; error?: string } => {
+      const snap = latestStateRef.current;
+      const sire = snap.horses.find((h) => h.id === params.sireId);
+      const dam = snap.horses.find((h) => h.id === params.damId);
+      const trimmedName = params.foalName.trim();
+      if (!sire || !dam) {
+        return { ok: false, error: 'Select both a registered sire and dam.' };
+      }
+      if (sire.id === dam.id) {
+        return { ok: false, error: 'Sire and dam must be different horses.' };
+      }
+      if (trimmedName.length < 3) {
+        return { ok: false, error: 'Enter a foal name of at least 3 characters.' };
+      }
+      const duplicate = snap.horses.some(
+        (h) => h.name.toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (duplicate) {
+        return { ok: false, error: `"${trimmedName}" is already registered in the Stud Book.` };
+      }
+
+      const tcNames = new Set(snap.tripleCrownLedger.map((e) => e.horseName));
+      const tcBonus = tcNames.has(sire.name) || tcNames.has(dam.name);
+      const seed = snap.seasonYear * 701 + snap.horses.length * 137 + trimmedName.length * 29;
+      const inherited = inheritHorseAptitudes(sire, dam, seed, tcBonus);
+      const nickBoost =
+        inherited.nickRating === 'GOLD_NICK'
+          ? 3
+          : inherited.nickRating === 'SOLID_CROSS'
+            ? 1
+            : 0;
+      const avgStat = (a: number, b: number) =>
+        Math.max(48, Math.min(96, Math.round((a + b) / 2 + nickBoost)));
+
+      const trainers = snap.humans.filter((h) => h.role === 'TRAINER');
+      const matchedTrainer =
+        trainers.find((t) => t.disciplineSpecialty === sire.discipline) ?? trainers[0];
+      const registrationFeeUsd = Math.max(
+        15_000,
+        Math.min(125_000, Math.round((sire.studFee || 25_000) * 0.25))
+      );
+
+      const newHorse: Horse = {
+        id: `hrs_mating_${snap.seasonYear}_${Date.now()}`,
+        name: trimmedName,
+        age: 2,
+        sex: params.sex,
+        sire: sire.name,
+        dam: dam.name,
+        discipline: sire.discipline,
+        preferredSurface: sire.preferredSurface,
+        preferredGoing: sire.preferredGoing,
+        optimalDistanceFurlongs: inherited.optimalDistanceFurlongs,
+        runningStyle: inherited.runningStyle,
+        stats: {
+          speed: avgStat(sire.stats.speed, dam.stats.speed),
+          stamina: avgStat(sire.stats.stamina, dam.stats.stamina),
+          acceleration: avgStat(sire.stats.acceleration, dam.stats.acceleration),
+          jumpingOrGait: avgStat(sire.stats.jumpingOrGait, dam.stats.jumpingOrGait),
+          heart: avgStat(sire.stats.heart, dam.stats.heart),
+          soundness: Math.max(82, Math.min(98, Math.round((sire.stats.soundness + dam.stats.soundness) / 2 + 4))),
+        },
+        formString: '0-0-0-0-0',
+        careerStarts: 0,
+        wins: 0,
+        places: 0,
+        shows: 0,
+        earnings: 0,
+        trainerId: matchedTrainer?.id ?? 'trn_01',
+        ownerName: dam.ownerName || 'Turf Club Stud',
+        isRetired: false,
+        studFee: 0,
+        homeRegion: dam.homeRegion,
+        currentRegion: dam.homeRegion,
+        syndicateId: dam.syndicateId ?? sire.syndicateId,
+        aptitudes: inherited.aptitudes,
+        nickRating: inherited.nickRating,
+        inheritanceSummary: inherited.inheritanceSummary,
+      };
+
+      const nowIso = new Date().toISOString();
+      unlockAudio();
+      playStewardGavel();
+
+      setState((prev) => {
+        const newsEntry: NewsItem = {
+          id: `news_mating_${newHorse.id}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'HERITAGE',
+          headline: `Stud Book Foal Registered: ${newHorse.name} (${inherited.nickRating.replace('_', ' ')})`,
+          body: `${sire.name} × ${dam.name} produced a 2YO ${newHorse.sex} (${inherited.inheritanceSummary}). Stud registration fee ${formatUsd(registrationFeeUsd)}.`,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          treasury: Math.round(prev.treasury - registrationFeeUsd),
+          horses: [newHorse, ...prev.horses],
+          newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true, horse: newHorse };
+    },
+    []
+  );
+
   const value = useMemo<CommissionerContextValue>(
     () => ({
       ...state,
@@ -4652,6 +5227,14 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       simulateWorldCupFinale,
       awardNamingRightsBid,
       rejectNamingRightsBid,
+      autoDeferNonCriticalInboxItems,
+      restoreDeferredInboxItems,
+      updateScheduledFixture,
+      addCustomFixture,
+      removeScheduledFixture,
+      applySeasonalCalendarPreset,
+      simulateFullSeason,
+      registerStudMating,
       storageError,
       clearStorageError,
       saveToSlot,
@@ -4730,6 +5313,14 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       simulateWorldCupFinale,
       awardNamingRightsBid,
       rejectNamingRightsBid,
+      autoDeferNonCriticalInboxItems,
+      restoreDeferredInboxItems,
+      updateScheduledFixture,
+      addCustomFixture,
+      removeScheduledFixture,
+      applySeasonalCalendarPreset,
+      simulateFullSeason,
+      registerStudMating,
       storageError,
       clearStorageError,
       saveToSlot,

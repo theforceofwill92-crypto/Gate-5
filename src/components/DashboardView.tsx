@@ -12,6 +12,7 @@ import {
   ArrowUpRight,
   Calendar,
   Coins,
+  FastForward,
   Flag,
   Gavel,
   HeartPulse,
@@ -27,14 +28,14 @@ import {
   formatUsd,
   formatUsdCompact,
 } from '../engine/economyEngine';
-import { buildGuidedWeeklyInbox } from '../engine/executiveInboxEngine';
-import type { GuidedInboxItem } from '../types/executiveInbox';
+import { buildGuidedInboxSummary } from '../engine/executiveInboxEngine';
+import type { GuidedInboxItem, InboxNavigationTarget } from '../types/executiveInbox';
 import type { Discipline, RaceGrade, ScheduledRace } from '../types/racing';
 import type { ScenarioId } from '../types/scenarios';
 import { ExecutiveTrendCharts } from './ExecutiveTrendCharts';
 import { GuidedActionInbox } from './GuidedActionInbox';
 import { ScenarioChallengeCard } from './ScenarioChallengeCard';
-import type { InboxNavigationTarget } from './WeeklyActionInbox';
+import { SimulateSeasonModal } from './SimulateSeasonModal';
 
 export interface DashboardViewProps {
   governingBodyName?: string;
@@ -129,6 +130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     lastFinancialReport,
     financialHistory,
     executiveHistory,
+    deferredInboxIdsByWeek,
     takeoutRateOverride,
     advanceWeek,
     resolveCrisis,
@@ -137,13 +139,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     shiftRacePostTime,
     decideLicenseRequest,
     clearOddsAlert,
+    autoDeferNonCriticalInboxItems,
+    restoreDeferredInboxItems,
+    simulateFullSeason,
   } = useCommissioner();
 
   const [highlightedInboxId, setHighlightedInboxId] = useState<string | null>(null);
+  const [simModalOpen, setSimModalOpen] = useState(false);
 
-  const guidedInboxItems = useMemo(
+  const inboxSummary = useMemo(
     () =>
-      buildGuidedWeeklyInbox({
+      buildGuidedInboxSummary({
         seasonYear,
         currentWeek,
         horses,
@@ -161,6 +167,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         pressSessions,
         renewalTalks,
         summitResolutions,
+        deferredInboxIdsByWeek,
       }),
     [
       seasonYear,
@@ -180,8 +187,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       pressSessions,
       renewalTalks,
       summitResolutions,
+      deferredInboxIdsByWeek,
     ]
   );
+
+  const guidedInboxItems = inboxSummary.activeItems;
 
   const criticalBlockers = useMemo(
     () =>
@@ -397,14 +407,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleForceAdvance}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#c59b27] px-5 py-3 text-sm font-bold text-[#0f291e] hover:bg-[#ddb74b] active:scale-[0.99] transition-all shadow-lg"
-              >
-                <Play className="h-4 w-4 fill-[#0f291e]" />
-                Advance to Race Day
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleForceAdvance}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#c59b27] px-5 py-3 text-sm font-bold text-[#0f291e] hover:bg-[#ddb74b] active:scale-[0.99] transition-all shadow-lg"
+                >
+                  <Play className="h-4 w-4 fill-[#0f291e]" />
+                  Advance to Race Day
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSimModalOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#c59b27] bg-[#1a4331] px-4 py-3 text-xs font-mono font-bold uppercase tracking-wider text-[#ddb74b] hover:bg-[#c59b27] hover:text-[#0f291e] transition-colors shadow"
+                >
+                  <FastForward className="h-4 w-4" />
+                  Simulate Entire Season
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -631,9 +651,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           seasonYear={seasonYear}
           currentWeek={currentWeek}
           items={guidedInboxItems}
+          deferredCountThisWeek={inboxSummary.deferredCountThisWeek}
           highlightedItemId={highlightedInboxId}
           onJumpToDesk={handleInboxJumpToDesk}
           onQuickAction={handleInboxQuickAction}
+          onAutoDeferNonCritical={autoDeferNonCriticalInboxItems}
+          onRestoreDeferred={restoreDeferredInboxItems}
           onAdvanceWeek={handleForceAdvance}
         />
 
@@ -777,6 +800,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </section>
       </main>
+      <SimulateSeasonModal
+        open={simModalOpen}
+        seasonYear={seasonYear}
+        currentWeek={currentWeek}
+        onClose={() => setSimModalOpen(false)}
+        onRunSimulation={simulateFullSeason}
+        onJumpToView={onNavigateToInboxTarget}
+      />
     </div>
   );
 };

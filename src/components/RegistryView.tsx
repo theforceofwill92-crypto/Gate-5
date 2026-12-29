@@ -16,10 +16,23 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useCommissioner } from '../context/CommissionerContext';
+import {
+  getTrackCatalogEntryById,
+  getTrackDistancePresets,
+} from '../data/globalTrackCatalog';
 import { formatUsd, formatUsdCompact } from '../engine/economyEngine';
+import {
+  APTITUDE_SURFACE_LABELS,
+  DISTANCE_BAND_LABELS,
+  deriveDeterministicAptitudes,
+  formatPresetChipLabel,
+  formatRaceDistanceLabel,
+  type AptitudeGrade,
+} from '../types/aptitudesAndTracks';
 import type { Discipline, Horse, HumanActor } from '../types/racing';
+import { StudBookMatingPlanner } from './StudBookMatingPlanner';
 
-type RegistryTab = 'HORSES' | 'PERSONNEL' | 'RACECOURSES';
+type RegistryTab = 'HORSES' | 'PERSONNEL' | 'RACECOURSES' | 'MATING_PLANNER';
 
 const DISCIPLINE_LABEL: Record<Discipline, string> = {
   FLAT_TURF: 'Flat · Turf',
@@ -101,6 +114,127 @@ const StatBar: React.FC<{ label: string; value: number; barColor: string }> = ({
   </div>
 );
 
+function getAptitudeBadgeClasses(grade: AptitudeGrade): string {
+  switch (grade) {
+    case 'S':
+      return 'bg-[#c59b27] text-[#0f291e] border border-[#ddb74b] font-extrabold';
+    case 'A':
+      return 'bg-[#1e6f4e] text-[#f8f5ee] border border-[#2f8c66] font-bold';
+    case 'B':
+    case 'C':
+      return 'bg-[#e6e0d2] text-[#28343b] border border-[#b9b09f] font-bold';
+    case 'D':
+    case 'E':
+    case 'F':
+    case 'G':
+    default:
+      return 'bg-[#f1dfda] text-[#7a342a] border border-[#cca396] font-semibold';
+  }
+}
+
+const AptitudeCell: React.FC<{ label: string; grade: AptitudeGrade }> = ({ label, grade }) => (
+  <div className="flex items-center justify-between gap-1 rounded-md border border-[#e0d8c8] bg-[#fffcf7] px-2 py-1">
+    <span className="font-mono text-[9.5px] uppercase tracking-tight text-[#5e6560] truncate">
+      {label}
+    </span>
+    <span
+      className={`inline-flex h-4 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] leading-none ${getAptitudeBadgeClasses(
+        grade
+      )}`}
+    >
+      {grade}
+    </span>
+  </div>
+);
+
+const HorseAptitudeGrid: React.FC<{ horse: Horse }> = ({ horse }) => {
+  const aptitudes =
+    horse.aptitudes ??
+    deriveDeterministicAptitudes({
+      id: horse.id,
+      discipline: horse.discipline,
+      preferredSurface: horse.preferredSurface,
+      optimalDistanceFurlongs: horse.optimalDistanceFurlongs,
+      runningStyle: horse.runningStyle,
+      stats: horse.stats,
+    });
+
+  return (
+    <div
+      className="rounded-xl border border-[#d5ccba] bg-[#f4efe3] p-2.5 space-y-2"
+      aria-label={`${horse.name} letter-grade aptitude matrix`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#8c6b14]">
+          Aptitude Matrix (S–G)
+        </span>
+        <span className="font-mono text-[10px] text-[#4f5752]">
+          Opt: <strong className="text-[#0f291e]">{formatRaceDistanceLabel(horse.optimalDistanceFurlongs, horse.discipline)}</strong>
+        </span>
+      </div>
+
+      {/* Surface Row */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {(['TURF', 'DIRT', 'SYNTHETIC'] as const).map((surf) => (
+          <AptitudeCell
+            key={surf}
+            label={APTITUDE_SURFACE_LABELS[surf]}
+            grade={aptitudes.surfaceGrades[surf]}
+          />
+        ))}
+      </div>
+
+      {/* Distance Band Row */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {(['SPRINT', 'MILE', 'INTERMEDIATE', 'LONG'] as const).map((band) => (
+          <AptitudeCell
+            key={band}
+            label={DISTANCE_BAND_LABELS[band]}
+            grade={aptitudes.distanceGrades[band]}
+          />
+        ))}
+      </div>
+
+      {/* Running Style Row */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {(
+          [
+            ['FRONT_RUNNER', 'Front'],
+            ['STALKER', 'Stalk'],
+            ['CLOSER', 'Close'],
+            ['DEEP_CLOSER', 'Deep'],
+          ] as const
+        ).map(([styleKey, label]) => (
+          <AptitudeCell
+            key={styleKey}
+            label={label}
+            grade={aptitudes.styleGrades[styleKey]}
+          />
+        ))}
+      </div>
+
+      {/* Discipline Row */}
+      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+        {(
+          [
+            ['FLAT_TURF', 'Turf'],
+            ['FLAT_DIRT', 'Dirt'],
+            ['STEEPLECHASE', 'Jump'],
+            ['HARNESS', 'Harn'],
+            ['QUARTER_HORSE', 'QH'],
+          ] as const
+        ).map(([discKey, label]) => (
+          <AptitudeCell
+            key={discKey}
+            label={label}
+            grade={aptitudes.disciplineGrades[discKey]}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
+
 export const RegistryView: React.FC = () => {
   const {
     horses,
@@ -170,6 +304,7 @@ export const RegistryView: React.FC = () => {
             {(
               [
                 ['HORSES', `Horses (${horses.length})`],
+                ['MATING_PLANNER', 'Stud Book Planner'],
                 ['PERSONNEL', `Riders & Trainers (${humans.length})`],
                 ['RACECOURSES', `Courses (${racecourses.length})`],
               ] as const
@@ -196,7 +331,8 @@ export const RegistryView: React.FC = () => {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-5">
         {/* Search & Filters */}
-        <section className="rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-4 shadow-sm flex flex-col md:flex-row gap-3 md:items-center">
+        {tab !== 'MATING_PLANNER' && (
+          <section className="rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-4 shadow-sm flex flex-col md:flex-row gap-3 md:items-center">
           <div className="relative flex-1">
             <Search className="h-4 w-4 text-[#8c6b14] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -252,6 +388,10 @@ export const RegistryView: React.FC = () => {
             </div>
           )}
         </section>
+        )}
+
+        {/* TAB 0: STUD BOOK MATING PLANNER */}
+        {tab === 'MATING_PLANNER' && <StudBookMatingPlanner />}
 
         {/* TAB 1: HORSES */}
         {tab === 'HORSES' && (
@@ -286,10 +426,32 @@ export const RegistryView: React.FC = () => {
                             <Award className="h-3 w-3" /> HOF
                           </span>
                         )}
+                        {horse.nickRating && (
+                          <span
+                            className={`font-mono text-[10px] font-bold rounded border px-2 py-0.5 ${
+                              horse.nickRating === 'GOLD_NICK'
+                                ? 'bg-[#c59b27] text-[#0f291e] border-[#ddb74b]'
+                                : horse.nickRating === 'SOLID_CROSS'
+                                  ? 'bg-[#e4f0e9] text-[#1e6f4e] border-[#1e6f4e]/40'
+                                  : 'bg-[#ede8dc] text-[#5e5a50] border-[#cfc6b0]'
+                            }`}
+                          >
+                            {horse.nickRating === 'GOLD_NICK'
+                              ? 'GOLD NICK'
+                              : horse.nickRating === 'SOLID_CROSS'
+                                ? 'SOLID CROSS'
+                                : 'OUTCROSS'}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-[#4f5752] mt-0.5">
                         {horse.age}yo {horse.sex} · {horse.sire} × {horse.dam}
                       </p>
+                      {horse.inheritanceSummary && (
+                        <p className="font-mono text-[10px] text-[#8c6b14] mt-0.5">
+                          Inherited: {horse.inheritanceSummary}
+                        </p>
+                      )}
                       <p className="text-[11px] text-[#707873]">
                         Owner: {horse.ownerName} · Trainer: {trainer?.name ?? '—'}
                       </p>
@@ -321,6 +483,9 @@ export const RegistryView: React.FC = () => {
                       <StatBar label="SND" value={horse.stats.soundness} barColor={horse.stats.soundness < 70 ? '#8b2635' : '#1e6f4e'} />
                     </div>
                   </div>
+
+                  {/* Letter-Grade Aptitude Matrix (S–G) */}
+                  <HorseAptitudeGrid horse={horse} />
 
                   {/* Record Footer */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 font-mono text-xs">
@@ -413,87 +578,117 @@ export const RegistryView: React.FC = () => {
         {/* TAB 3: RACECOURSES */}
         {tab === 'RACECOURSES' && (
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {filteredCourses.map((course) => (
-              <article
-                key={course.id}
-                className="rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-5 shadow-sm space-y-3"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <span className="font-mono text-[10px] font-bold rounded bg-[#0f291e] text-[#ddb74b] px-2 py-0.5">
-                        {DISCIPLINE_LABEL[course.discipline]}
-                      </span>
-                      <span className="font-mono text-[10px] font-bold rounded bg-[#ede8dc] text-[#4f5752] px-2 py-0.5 inline-flex items-center gap-1">
-                        <MapPin className="h-3 w-3" /> {course.country}
-                      </span>
+            {filteredCourses.map((course) => {
+              const catalogMeta = getTrackCatalogEntryById(course.id);
+              const presets = getTrackDistancePresets(course);
+              return (
+                <article
+                  key={course.id}
+                  className="rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-5 shadow-sm space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-1 flex-wrap">
+                        <span className="font-mono text-[10px] font-bold rounded bg-[#0f291e] text-[#ddb74b] px-2 py-0.5">
+                          {DISCIPLINE_LABEL[course.discipline]}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold rounded bg-[#ede8dc] text-[#4f5752] px-2 py-0.5 inline-flex items-center gap-1">
+                          <MapPin className="h-3 w-3" />{' '}
+                          {catalogMeta ? `${catalogMeta.city}, ${course.country}` : course.country}
+                        </span>
+                        {catalogMeta && (
+                          <span className="font-mono text-[9.5px] font-bold rounded bg-[#f5ebd0] text-[#8c6b14] border border-[#c59b27]/40 px-2 py-0.5">
+                            {catalogMeta.direction}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-serif text-xl font-bold text-[#0f291e]">{course.name}</h3>
+                      <p className="text-xs text-[#4f5752] inline-flex items-center gap-1.5 mt-0.5 flex-wrap">
+                        <span>{course.surface}</span>
+                        <span>·</span>
+                        <span>{course.homeRegion.replace(/_/g, ' ')}</span>
+                        <span>·</span>
+                        <CloudRain className="h-3 w-3 text-[#8c6b14]" />
+                        <span>
+                          {course.weatherForecast} ({course.currentGoing})
+                        </span>
+                      </p>
+                      {catalogMeta && (
+                        <p className="text-[11px] text-[#6d746f] mt-1">{catalogMeta.geometryNote}</p>
+                      )}
                     </div>
-                    <h3 className="font-serif text-xl font-bold text-[#0f291e]">{course.name}</h3>
-                    <p className="text-xs text-[#4f5752] inline-flex items-center gap-1.5 mt-0.5">
-                      <span>{course.surface}</span>
-                      <span>·</span>
-                      <CloudRain className="h-3 w-3 text-[#8c6b14]" />
-                      <span>
-                        {course.weatherForecast} ({course.currentGoing})
-                      </span>
-                    </p>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {Array.from({ length: 5 }, (_, i) => (
+                        <Star
+                          key={i}
+                          className={`h-4 w-4 ${
+                            i < course.prestige
+                              ? 'text-[#c59b27] fill-[#c59b27]'
+                              : 'text-[#d5ccba]'
+                          }`}
+                        />
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    {Array.from({ length: 5 }, (_, i) => (
-                      <Star
-                        key={i}
-                        className={`h-4 w-4 ${
-                          i < course.prestige
-                            ? 'text-[#c59b27] fill-[#c59b27]'
-                            : 'text-[#d5ccba]'
-                        }`}
-                      />
+
+                  {/* Authentic Distance Presets */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8c6b14] mr-1">
+                      Distances:
+                    </span>
+                    {presets.map((dist) => (
+                      <span
+                        key={dist}
+                        className="rounded-md border border-[#d5ccba] bg-[#fffcf7] px-2 py-0.5 font-mono text-[10px] font-bold text-[#0f291e]"
+                      >
+                        {formatPresetChipLabel(dist, course.discipline)}
+                      </span>
                     ))}
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#1b2328] p-3 font-mono text-xs text-[#e6ebf0]">
-                  <div>
-                    <p className="text-[10px] text-[#9aa7b0] uppercase">Annual Purse Pool</p>
-                    <p className="text-sm font-bold text-[#ddb74b]">
-                      {formatUsdCompact(course.pursePool)}
-                    </p>
+                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#1b2328] p-3 font-mono text-xs text-[#e6ebf0]">
+                    <div>
+                      <p className="text-[10px] text-[#9aa7b0] uppercase">Annual Purse Pool</p>
+                      <p className="text-sm font-bold text-[#ddb74b]">
+                        {formatUsdCompact(course.pursePool)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-[#9aa7b0] uppercase">Maintenance Budget</p>
+                      <p className="text-sm font-bold text-[#7ad9a8]">
+                        {formatUsdCompact(course.maintenanceBudget)}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-[#9aa7b0] uppercase">Maintenance Budget</p>
-                    <p className="text-sm font-bold text-[#7ad9a8]">
-                      {formatUsdCompact(course.maintenanceBudget)}
-                    </p>
-                  </div>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="inline-flex items-center gap-1 text-xs text-[#4f5752]">
-                    <HeartPulse className="h-3.5 w-3.5 text-[#1e6f4e]" /> Adjust footing budget:
-                  </span>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget - 150_000)
-                      }
-                      className="rounded-lg border border-[#d5ccba] bg-[#ede8dc] px-3 py-1.5 font-mono text-[11px] font-bold text-[#4f5752] hover:bg-[#e0d8c8]"
-                    >
-                      -$150k
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget + 200_000)
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#0f291e] px-3 py-1.5 font-mono text-[11px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
-                    >
-                      <Wrench className="h-3 w-3" /> +$200k
-                    </button>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="inline-flex items-center gap-1 text-xs text-[#4f5752]">
+                      <HeartPulse className="h-3.5 w-3.5 text-[#1e6f4e]" /> Adjust footing budget:
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget - 150_000)
+                        }
+                        className="rounded-lg border border-[#d5ccba] bg-[#ede8dc] px-3 py-1.5 font-mono text-[11px] font-bold text-[#4f5752] hover:bg-[#e0d8c8]"
+                      >
+                        -$150k
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget + 200_000)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#0f291e] px-3 py-1.5 font-mono text-[11px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
+                      >
+                        <Wrench className="h-3 w-3" /> +$200k
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </section>
         )}
       </main>

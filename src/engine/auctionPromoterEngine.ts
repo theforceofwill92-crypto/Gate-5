@@ -9,6 +9,12 @@
  *      creation with automatic weight allowances and ScheduledRace calendar injection.
  */
 
+import type { HorseAptitudes } from '../types/aptitudesAndTracks';
+import {
+  computeLotAptitudeReserveMultiplier,
+  inheritHorseAptitudes,
+  type NickRating,
+} from './pedigreeInheritanceEngine';
 import type {
   AuctionBidEvent,
   AuctionLot,
@@ -117,16 +123,30 @@ export function calculateReservePriceUsd(params: {
   conformationScore: number;
   vetScopeStatus: VetScopeStatus;
   sireStudFee: number;
+  nickRating?: NickRating;
+  projectedAptitudes?: HorseAptitudes;
 }): number {
-  const { pedigreeGrade, conformationScore, vetScopeStatus, sireStudFee } = params;
+  const {
+    pedigreeGrade,
+    conformationScore,
+    vetScopeStatus,
+    sireStudFee,
+    nickRating,
+    projectedAptitudes,
+  } = params;
   const studAnchor = Math.max(35_000, sireStudFee * 3.8);
   const confFactor = 0.62 + (clamp(conformationScore, 40, 100) / 100) * 0.78;
+  const aptitudeFactor =
+    nickRating || projectedAptitudes
+      ? computeLotAptitudeReserveMultiplier(projectedAptitudes, nickRating)
+      : 1.0;
   const raw =
     studAnchor *
     PEDIGREE_BASE_MULTIPLIER[pedigreeGrade] *
     confFactor *
-    VET_SCOPE_MULTIPLIER[vetScopeStatus];
-  return roundTo10k(clamp(raw, 40_000, 2_800_000));
+    VET_SCOPE_MULTIPLIER[vetScopeStatus] *
+    aptitudeFactor;
+  return roundTo10k(clamp(raw, 40_000, 3_600_000));
 }
 
 /** Mints a seasonal Yearling Sales Ring catalog from retired stock and Triple Crown bloodlines. */
@@ -180,11 +200,20 @@ export function generateYearlingAuctionCatalog(params: {
       pedigreeGrade = 'VALUE_C';
     }
 
+    const inherited = inheritHorseAptitudes(
+      sire,
+      dam,
+      (seed ?? seasonYear * 313) + (i + 1) * 149,
+      tcBoost
+    );
+
     const reservePriceUsd = calculateReservePriceUsd({
       pedigreeGrade,
       conformationScore,
       vetScopeStatus,
       sireStudFee: Math.max(sire.studFee, tcBoost ? 140_000 : 25_000),
+      nickRating: inherited.nickRating,
+      projectedAptitudes: inherited.aptitudes,
     });
 
     const homeRegion: TravelRegion =
@@ -207,6 +236,11 @@ export function generateYearlingAuctionCatalog(params: {
       highBidderSyndicateId: null,
       bidCount: 0,
       status: i === 0 ? 'IN_RING' : 'UPCOMING',
+      projectedAptitudes: inherited.aptitudes,
+      nickRating: inherited.nickRating,
+      inheritanceSummary: inherited.inheritanceSummary,
+      optimalDistanceFurlongs: inherited.optimalDistanceFurlongs,
+      runningStyle: inherited.runningStyle,
     });
   }
 
@@ -319,8 +353,10 @@ export function hammerAuctionLot(params: {
       preferredSurface: lot.discipline === 'FLAT_DIRT' || lot.discipline === 'QUARTER_HORSE' ? 'DIRT' : 'TURF',
       preferredGoing: 'GOOD',
       optimalDistanceFurlongs:
-        lot.discipline === 'QUARTER_HORSE' ? 2 : lot.discipline === 'STEEPLECHASE' ? 18 : 9,
-      runningStyle: RUNNING_STYLES[lot.conformationScore % RUNNING_STYLES.length],
+        lot.optimalDistanceFurlongs ??
+        (lot.discipline === 'QUARTER_HORSE' ? 2 : lot.discipline === 'STEEPLECHASE' ? 18 : 9),
+      runningStyle:
+        lot.runningStyle ?? RUNNING_STYLES[lot.conformationScore % RUNNING_STYLES.length],
       stats: {
         speed: clamp(baseStat + pedigreeBoost, 50, 96),
         stamina: clamp(baseStat + Math.round(pedigreeBoost * 0.8), 50, 95),
@@ -342,6 +378,9 @@ export function hammerAuctionLot(params: {
       homeRegion: lot.homeRegion,
       currentRegion: lot.homeRegion,
       syndicateId: lot.highBidderSyndicateId,
+      aptitudes: lot.projectedAptitudes,
+      nickRating: lot.nickRating,
+      inheritanceSummary: lot.inheritanceSummary,
     };
 
     return {

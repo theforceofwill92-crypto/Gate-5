@@ -1,7 +1,8 @@
-import type { SurfaceTelemetry, TravelRegion } from '../types/expansion';
+import { deriveDeterministicAptitudes } from '../types/aptitudesAndTracks';
+import type { TravelRegion } from '../types/expansion';
+import { buildGlobalRacecourseList } from './globalTrackCatalog';
 import type {
   Discipline,
-  GoingCondition,
   Horse,
   HumanActor,
   Racecourse,
@@ -11,173 +12,10 @@ import type {
 } from '../types/racing';
 
 /**
- * Ten iconic starter racecourses spanning all five racing disciplines:
- * Flat Dirt, Flat Turf, Steeplechase (National Hunt), Harness, and Quarter Horse.
+ * Twenty-two authentic international racecourses spanning all five disciplines
+ * (4–5 per discipline) and all five TravelRegions.
  */
-const BASE_STARTER_RACECOURSES: Omit<Racecourse, 'homeRegion' | 'telemetry'>[] = [
-  {
-    id: 'crs_churchill_oval',
-    name: 'Churchill Downs Oval',
-    country: 'USA',
-    discipline: 'FLAT_DIRT',
-    surface: 'DIRT',
-    weatherForecast: 'PARTLY_CLOUDY',
-    currentGoing: 'FAST',
-    prestige: 5,
-    pursePool: 18_500_000,
-    maintenanceBudget: 2_400_000,
-  },
-  {
-    id: 'crs_ascot_heath',
-    name: 'Royal Ascot Heath',
-    country: 'GBR',
-    discipline: 'FLAT_TURF',
-    surface: 'TURF',
-    weatherForecast: 'CLEAR',
-    currentGoing: 'GOOD',
-    prestige: 5,
-    pursePool: 22_000_000,
-    maintenanceBudget: 2_900_000,
-  },
-  {
-    id: 'crs_aintree_vale',
-    name: 'Aintree Grand Course',
-    country: 'GBR',
-    discipline: 'STEEPLECHASE',
-    surface: 'TURF',
-    weatherForecast: 'MIST',
-    currentGoing: 'SOFT',
-    prestige: 5,
-    pursePool: 9_800_000,
-    maintenanceBudget: 1_950_000,
-  },
-  {
-    id: 'crs_meadowlands_mile',
-    name: 'Meadowlands Limestone Mile',
-    country: 'USA',
-    discipline: 'HARNESS',
-    surface: 'LIMESTONE',
-    weatherForecast: 'CLEAR',
-    currentGoing: 'FAST',
-    prestige: 5,
-    pursePool: 11_200_000,
-    maintenanceBudget: 1_750_000,
-  },
-  {
-    id: 'crs_ruidoso_chute',
-    name: 'Ruidoso High Plains Straight',
-    country: 'USA',
-    discipline: 'QUARTER_HORSE',
-    surface: 'DIRT',
-    weatherForecast: 'CLEAR',
-    currentGoing: 'FAST',
-    prestige: 4,
-    pursePool: 8_400_000,
-    maintenanceBudget: 1_200_000,
-  },
-  {
-    id: 'crs_belmont_sweeps',
-    name: 'Belmont Sweep Park',
-    country: 'USA',
-    discipline: 'FLAT_DIRT',
-    surface: 'DIRT',
-    weatherForecast: 'OVERCAST',
-    currentGoing: 'GOOD',
-    prestige: 5,
-    pursePool: 16_000_000,
-    maintenanceBudget: 2_250_000,
-  },
-  {
-    id: 'crs_longchamp_terrace',
-    name: 'Longchamp Terrace',
-    country: 'FRA',
-    discipline: 'FLAT_TURF',
-    surface: 'TURF',
-    weatherForecast: 'LIGHT_RAIN',
-    currentGoing: 'SOFT',
-    prestige: 5,
-    pursePool: 19_200_000,
-    maintenanceBudget: 2_550_000,
-  },
-  {
-    id: 'crs_cheltenham_bowl',
-    name: 'Cheltenham Cotswold Bowl',
-    country: 'GBR',
-    discipline: 'STEEPLECHASE',
-    surface: 'TURF',
-    weatherForecast: 'OVERCAST',
-    currentGoing: 'HEAVY',
-    prestige: 5,
-    pursePool: 12_600_000,
-    maintenanceBudget: 2_100_000,
-  },
-  {
-    id: 'crs_vincennes_oval',
-    name: 'Vincennes Cinder Track',
-    country: 'FRA',
-    discipline: 'HARNESS',
-    surface: 'DIRT',
-    weatherForecast: 'PARTLY_CLOUDY',
-    currentGoing: 'GOOD',
-    prestige: 4,
-    pursePool: 8_900_000,
-    maintenanceBudget: 1_500_000,
-  },
-  {
-    id: 'crs_los_alamitos_sprint',
-    name: 'Los Alamitos Sprint Track',
-    country: 'USA',
-    discipline: 'QUARTER_HORSE',
-    surface: 'DIRT',
-    weatherForecast: 'CLEAR',
-    currentGoing: 'FAST',
-    prestige: 4,
-    pursePool: 7_200_000,
-    maintenanceBudget: 1_100_000,
-  },
-];
-
-const COURSE_REGION_MAP: Record<string, TravelRegion> = {
-  crs_churchill_oval: 'NORTH_AMERICA',
-  crs_ascot_heath: 'EUROPE',
-  crs_aintree_vale: 'EUROPE',
-  crs_meadowlands_mile: 'NORTH_AMERICA',
-  crs_ruidoso_chute: 'NORTH_AMERICA',
-  crs_belmont_sweeps: 'NORTH_AMERICA',
-  crs_longchamp_terrace: 'EUROPE',
-  crs_cheltenham_bowl: 'EUROPE',
-  crs_vincennes_oval: 'EUROPE',
-  crs_los_alamitos_sprint: 'NORTH_AMERICA',
-};
-
-function buildInitialTelemetry(
-  racecourseId: string,
-  going: GoingCondition
-): SurfaceTelemetry {
-  switch (going) {
-    case 'HEAVY':
-      return { racecourseId, cushionDepthInches: 3.9, moisturePercent: 31, penetrometerReading: 5.3, compactionIndex: 33, lastInspectedWeek: 1 };
-    case 'SLOPPY':
-      return { racecourseId, cushionDepthInches: 3.0, moisturePercent: 30, penetrometerReading: 5.1, compactionIndex: 39, lastInspectedWeek: 1 };
-    case 'MUDDY':
-      return { racecourseId, cushionDepthInches: 3.4, moisturePercent: 26, penetrometerReading: 4.5, compactionIndex: 41, lastInspectedWeek: 1 };
-    case 'SOFT':
-      return { racecourseId, cushionDepthInches: 3.6, moisturePercent: 24, penetrometerReading: 4.4, compactionIndex: 38, lastInspectedWeek: 1 };
-    case 'FIRM':
-      return { racecourseId, cushionDepthInches: 2.9, moisturePercent: 10, penetrometerReading: 2.4, compactionIndex: 62, lastInspectedWeek: 1 };
-    case 'FAST':
-      return { racecourseId, cushionDepthInches: 3.2, moisturePercent: 11, penetrometerReading: 2.7, compactionIndex: 52, lastInspectedWeek: 1 };
-    case 'GOOD':
-    default:
-      return { racecourseId, cushionDepthInches: 3.5, moisturePercent: 17, penetrometerReading: 3.4, compactionIndex: 44, lastInspectedWeek: 1 };
-  }
-}
-
-export const STARTER_RACECOURSES: Racecourse[] = BASE_STARTER_RACECOURSES.map((course) => ({
-  ...course,
-  homeRegion: COURSE_REGION_MAP[course.id] ?? (course.country === 'USA' ? 'NORTH_AMERICA' : 'EUROPE'),
-  telemetry: buildInitialTelemetry(course.id, course.currentGoing),
-}));
+export const STARTER_RACECOURSES: Racecourse[] = buildGlobalRacecourseList(1);
 
 /**
  * Twelve licensed jockeys and harness drivers across all five disciplines.
@@ -1112,6 +950,14 @@ export const STARTER_HORSES: Horse[] = BASE_STARTER_HORSES.map((horse) => {
     homeRegion: override?.home ?? fallback,
     currentRegion: override?.current ?? fallback,
     syndicateId: OWNER_TO_SYNDICATE[horse.ownerName],
+    aptitudes: deriveDeterministicAptitudes({
+      id: horse.id,
+      discipline: horse.discipline,
+      preferredSurface: horse.preferredSurface,
+      optimalDistanceFurlongs: horse.optimalDistanceFurlongs,
+      runningStyle: horse.runningStyle,
+      stats: horse.stats,
+    }),
   };
 });
 
@@ -1492,10 +1338,27 @@ export const STARTER_ROSTER: StarterRosterSnapshot = {
 /** Returns a fresh deep clone of the starter roster suitable for initializing a new save slot. */
 export function createStarterRosterSnapshot(): StarterRosterSnapshot {
   return {
-    horses: STARTER_HORSES.map((h) => ({ ...h, stats: { ...h.stats } })),
+    horses: STARTER_HORSES.map((h) => ({
+      ...h,
+      stats: { ...h.stats },
+      aptitudes: h.aptitudes
+        ? {
+            surfaceGrades: { ...h.aptitudes.surfaceGrades },
+            distanceGrades: { ...h.aptitudes.distanceGrades },
+            styleGrades: { ...h.aptitudes.styleGrades },
+            disciplineGrades: { ...h.aptitudes.disciplineGrades },
+          }
+        : undefined,
+    })),
     jockeysAndDrivers: STARTER_JOCKEYS_AND_DRIVERS.map((a) => ({ ...a })),
     trainers: STARTER_TRAINERS.map((t) => ({ ...t })),
-    racecourses: STARTER_RACECOURSES.map((c) => ({ ...c, telemetry: { ...c.telemetry } })),
+    racecourses: STARTER_RACECOURSES.map((c) => ({
+      ...c,
+      distancePresetsFurlongs: c.distancePresetsFurlongs
+        ? [...c.distancePresetsFurlongs]
+        : undefined,
+      telemetry: { ...c.telemetry },
+    })),
     calendar: STARTER_GRADED_CALENDAR.map((r) => ({
       ...r,
       entries: r.entries.map((e) => ({ ...e })),

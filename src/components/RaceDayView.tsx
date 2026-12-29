@@ -41,6 +41,12 @@ import {
   playStewardGavel,
 } from '../engine/soundEngine';
 import { LiveOvalTrackSvg } from './LiveOvalTrackSvg';
+import {
+  computeAptitudeRaceScaling,
+  deriveDeterministicAptitudes,
+  formatRaceDistanceLabel,
+  type AptitudeGrade,
+} from '../types/aptitudesAndTracks';
 import type {
   Discipline,
   InquiryStatus,
@@ -77,6 +83,13 @@ const DISCIPLINE_LABEL: Record<Discipline, string> = {
 };
 
 const PURSE_SPLIT_SHARES = [0.6, 0.2, 0.11, 0.06, 0.03];
+
+function aptitudeChipCls(grade: AptitudeGrade): string {
+  if (grade === 'S') return 'bg-[#c59b27] text-[#0f291e]';
+  if (grade === 'A') return 'bg-[#1e6f4e] text-[#f8f5ee]';
+  if (grade === 'B' || grade === 'C') return 'bg-[#ede8dc] text-[#0f291e]';
+  return 'bg-[#f2e2e0] text-[#7a3931]';
+}
 
 function safeVibrate(pattern: number | number[]): void {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -618,7 +631,9 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                     WK {r.week} · {r.grade}
                   </span>
                   <span className={active ? 'text-[#7ad9a8]' : 'text-[#4f5752]'}>
-                    {r.results.length > 0 ? 'OFFICIAL' : `${r.distanceFurlongs}f`}
+                    {r.results.length > 0
+                      ? 'OFFICIAL'
+                      : formatRaceDistanceLabel(r.distanceFurlongs, r.discipline)}
                   </span>
                 </div>
                 <p className="font-serif text-sm font-bold truncate mt-0.5">{r.name}</p>
@@ -659,7 +674,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                   <p className="text-sm text-[#4f5752] mt-0.5">
                     {selectedCourse.name} ({selectedCourse.country}) · {selectedCourse.surface} ·{' '}
                     <span className="font-mono font-semibold text-[#0f291e]">
-                      {selectedRace.distanceFurlongs} Furlongs
+                      {formatRaceDistanceLabel(selectedRace.distanceFurlongs, selectedRace.discipline)}
                     </span>{' '}
                     · Purse{' '}
                     <span className="font-mono font-semibold text-[#8c6b14]">
@@ -800,9 +815,13 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-[10px] text-[#9aa7b0] uppercase">Furlong</p>
+                    <p className="text-[10px] text-[#9aa7b0] uppercase">
+                      {selectedRace.discipline === 'QUARTER_HORSE' ? 'Yards' : 'Progress'}
+                    </p>
                     <p className="text-xl font-bold text-[#ddb74b]">
-                      {(activeTick?.furlongMarker ?? 0).toFixed(1)} / {selectedRace.distanceFurlongs}f
+                      {selectedRace.discipline === 'QUARTER_HORSE'
+                        ? `${Math.round((activeTick?.furlongMarker ?? 0) * 220)} / ${Math.round(selectedRace.distanceFurlongs * 220)} yd`
+                        : `${(activeTick?.furlongMarker ?? 0).toFixed(1)} / ${formatRaceDistanceLabel(selectedRace.distanceFurlongs, selectedRace.discipline)}`}
                     </p>
                   </div>
                 </div>
@@ -1034,6 +1053,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                     <tr>
                       <th className="py-2.5 px-4">PP</th>
                       <th className="py-2.5 px-3">Horse / Pedigree</th>
+                      <th className="py-2.5 px-3">Aptitude Fit (S–G)</th>
                       <th className="py-2.5 px-3">Style / Form</th>
                       <th className="py-2.5 px-3">Jockey / Driver</th>
                       <th className="py-2.5 px-3">Trainer</th>
@@ -1048,6 +1068,37 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                       const trainer = horse ? humansById.get(horse.trainerId) : undefined;
                       const ppColor =
                         SADDLECLOTH_COLORS[(item.entry.postPosition - 1) % SADDLECLOTH_COLORS.length];
+                      const apt = horse
+                        ? horse.aptitudes ??
+                          deriveDeterministicAptitudes({
+                            id: horse.id,
+                            discipline: horse.discipline,
+                            preferredSurface: horse.preferredSurface,
+                            optimalDistanceFurlongs: horse.optimalDistanceFurlongs,
+                            runningStyle: horse.runningStyle,
+                            stats: horse.stats,
+                          })
+                        : null;
+                      const fit =
+                        apt && horse && selectedCourse
+                          ? computeAptitudeRaceScaling(apt, {
+                              surface: selectedCourse.surface,
+                              distanceFurlongs: selectedRace.distanceFurlongs,
+                              runningStyle: horse.runningStyle,
+                              discipline: selectedRace.discipline,
+                            })
+                          : null;
+                      const fitPct = fit
+                        ? Math.round(
+                            ((fit.surfaceMult +
+                              fit.distanceMult +
+                              fit.styleMult +
+                              fit.disciplineMult) /
+                              4) *
+                              100
+                          )
+                        : null;
+
                       return (
                         <tr key={item.entry.horseId} className="hover:bg-[#fffcf7]">
                           <td className="py-2.5 px-4">
@@ -1059,12 +1110,64 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                             </span>
                           </td>
                           <td className="py-2.5 px-3">
-                            <p className="font-serif font-bold text-[#0f291e]">
-                              {horse?.name ?? item.entry.horseId}
-                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="font-serif font-bold text-[#0f291e]">
+                                {horse?.name ?? item.entry.horseId}
+                              </p>
+                              {horse?.nickRating === 'GOLD_NICK' && (
+                                <span className="rounded bg-[#c59b27] px-1.5 py-0.5 font-mono text-[9px] font-bold text-[#0f291e]">
+                                  GOLD NICK
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-[#707873]">
                               {horse ? `${horse.sire} × ${horse.dam}` : '—'}
                             </p>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {fit && fitPct !== null ? (
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1 font-mono text-[9px] font-bold">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 ${aptitudeChipCls(fit.surfaceGrade)}`}
+                                    title="Surface Aptitude"
+                                  >
+                                    SRF {fit.surfaceGrade}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 ${aptitudeChipCls(fit.distanceGrade)}`}
+                                    title="Distance Band Aptitude"
+                                  >
+                                    DST {fit.distanceGrade}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 ${aptitudeChipCls(fit.styleGrade)}`}
+                                    title="Running Style Aptitude"
+                                  >
+                                    STY {fit.styleGrade}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 ${aptitudeChipCls(fit.disciplineGrade)}`}
+                                    title="Discipline Aptitude"
+                                  >
+                                    DSC {fit.disciplineGrade}
+                                  </span>
+                                </div>
+                                <p
+                                  className={`font-mono text-[10px] font-bold ${
+                                    fitPct >= 98
+                                      ? 'text-[#1e6f4e]'
+                                      : fitPct >= 88
+                                        ? 'text-[#8c6b14]'
+                                        : 'text-[#8b2635]'
+                                  }`}
+                                >
+                                  {fitPct}% Fit ({fit.speedMultiplier.toFixed(2)}× Spd)
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="font-mono text-xs text-[#707873]">—</span>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 font-mono text-xs text-[#4f5752]">
                             <p>{horse?.runningStyle ?? '—'}</p>

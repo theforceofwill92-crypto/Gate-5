@@ -4,6 +4,7 @@
  * equine registries, human licensees, racecourses, and graded stakes calendars.
  */
 
+import type { HorseAptitudes } from './aptitudesAndTracks';
 import type { SurfaceTelemetry, TravelRegion } from './expansion';
 
 export type Discipline =
@@ -104,6 +105,12 @@ export interface Horse {
   currentRegion: TravelRegion;
   /** Optional fractional-ownership syndicate faction controlling the horse. */
   syndicateId?: string;
+  /** Letter-grade aptitude matrix (S–G) across surfaces, distance bands, running styles, and disciplines. */
+  aptitudes?: HorseAptitudes;
+  /** Pedigree cross synergy badge assigned at birth or auction cataloging. */
+  nickRating?: 'GOLD_NICK' | 'SOLID_CROSS' | 'OUTCROSS';
+  /** Compact human-readable inheritance readout (e.g., "Turf S · Intermediate A · Stalker A"). */
+  inheritanceSummary?: string;
 }
 
 export interface HumanActor {
@@ -135,6 +142,8 @@ export interface Racecourse {
   maintenanceBudget: number;
   /** Geographic quarantine region where the racecourse resides. */
   homeRegion: TravelRegion;
+  /** Optional authentic race distance presets in furlongs for this venue's geometry. */
+  distancePresetsFurlongs?: number[];
   /** Live physical cushion, moisture, penetrometer, and compaction telemetry. */
   telemetry: SurfaceTelemetry;
 }
