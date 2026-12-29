@@ -18,6 +18,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { Discipline } from '../types/racing';
+import { SCENARIO_CATALOG, getScenarioById } from '../engine/scenarioEngine';
+import type { ScenarioId } from '../types/scenarios';
 
 export type StartingEra =
   | 'CLASSIC_HERITAGE'
@@ -34,6 +36,7 @@ export interface CharterSetupConfig {
   enabledDisciplines: Discipline[];
   startingEra: StartingEra;
   archetype: CommissionerArchetype;
+  scenarioId: ScenarioId;
 }
 
 export interface SetupWizardProps {
@@ -159,7 +162,7 @@ const ARCHETYPE_OPTIONS: ArchetypeOption[] = [
   },
 ];
 
-const STEPS = ['Charter', 'Disciplines', 'Rulebook', 'Mandate'] as const;
+const STEPS = ['Charter', 'Disciplines', 'Rulebook', 'Mandate', 'Scenario'] as const;
 
 export const SetupWizard: React.FC<SetupWizardProps> = ({
   onComplete,
@@ -177,11 +180,13 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
   ]);
   const [startingEra, setStartingEra] = useState<StartingEra>('MODERN_REFORM');
   const [archetype, setArchetype] = useState<CommissionerArchetype>('TRADITIONALIST_STEWARD');
+  const [scenarioId, setScenarioId] = useState<ScenarioId>('SANDBOX_STEWARD');
 
   const selectedEra = useMemo(
     () => ERA_OPTIONS.find((e) => e.id === startingEra) ?? ERA_OPTIONS[1],
     [startingEra]
   );
+  const selectedScenario = useMemo(() => getScenarioById(scenarioId), [scenarioId]);
 
   const selectedArchetype = useMemo(
     () => ARCHETYPE_OPTIONS.find((a) => a.id === archetype) ?? ARCHETYPE_OPTIONS[0],
@@ -206,6 +211,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       enabledDisciplines,
       startingEra,
       archetype,
+      scenarioId,
     });
   };
 
@@ -247,7 +253,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         </div>
 
         {/* Progress Stepper */}
-        <div className="grid grid-cols-4 gap-2 mb-6">
+        <div className="grid grid-cols-5 gap-2 mb-6">
           {STEPS.map((label, idx) => {
             const isCurrent = idx === step;
             const isDone = idx < step;
@@ -584,6 +590,102 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                         {selectedArchetype.bonusBadge}
                       </span>
                     </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Step 4: Commissioner Scenario / Challenge Mode */}
+            {step === 4 && (
+              <div className="space-y-5">
+                <div>
+                  <span className="font-mono text-[11px] font-semibold uppercase tracking-widest text-[#8c6b14]">
+                    Step 05 · Career Challenge Mandate
+                  </span>
+                  <h2 className="font-serif text-2xl font-bold text-[#0f291e] mt-1">
+                    Choose a Commissioner Scenario
+                  </h2>
+                  <p className="text-sm text-[#4f5752] mt-1">
+                    Select an open-ended charter or a timed challenge mandate with custom starting reserves and tracked objectives.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {SCENARIO_CATALOG.map((sc) => {
+                    const active = scenarioId === sc.id;
+                    return (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => setScenarioId(sc.id)}
+                        className={`text-left rounded-xl border-2 p-4 transition-all flex flex-col justify-between ${
+                          active
+                            ? 'border-[#c59b27] bg-[#0f291e] text-[#f8f5ee] shadow-lg'
+                            : 'border-[#d5ccba] bg-[#fffcf7] text-[#1c201e] hover:border-[#0f291e]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span
+                              className={`font-mono text-[9px] font-bold uppercase px-2 py-0.5 rounded ${
+                                active
+                                  ? 'bg-[#c59b27] text-[#0f291e]'
+                                  : sc.difficulty === 'EXPERT'
+                                    ? 'bg-[#f7e4e7] text-[#8b2635]'
+                                    : sc.difficulty === 'CHALLENGING'
+                                      ? 'bg-[#f5ebd0] text-[#8c6b14]'
+                                      : 'bg-[#e4f0e9] text-[#1e6f4e]'
+                              }`}
+                            >
+                              {sc.difficulty} · {sc.targetSeasonEnd ? `By S${sc.targetSeasonEnd}` : 'Open'}
+                            </span>
+                            {active && <Check className="h-4 w-4 text-[#c59b27]" />}
+                          </div>
+                          <h3 className="font-serif text-base font-bold">{sc.title}</h3>
+                          <p
+                            className={`text-[11px] mt-0.5 ${
+                              active ? 'text-[#ddb74b]' : 'text-[#8c6b14]'
+                            }`}
+                          >
+                            {sc.subtitle}
+                          </p>
+                          <p
+                            className={`text-xs mt-1.5 leading-relaxed ${
+                              active ? 'text-[#f8f5ee]/80' : 'text-[#4f5752]'
+                            }`}
+                          >
+                            {sc.summary}
+                          </p>
+                        </div>
+                        <div
+                          className={`mt-3 pt-2 border-t font-mono text-[10px] ${
+                            active ? 'border-[#f8f5ee]/15 text-[#7ad9a8]' : 'border-[#ede8dc] text-[#4f5752]'
+                          }`}
+                        >
+                          Start: ${(sc.startingOverrides.treasuryUsd / 1_000_000).toFixed(1)}M · Trust{' '}
+                          {sc.startingOverrides.publicTrust} · Welfare {sc.startingOverrides.horseWelfareRating}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="rounded-xl border border-[#36454e] bg-[#1b2328] p-4 text-[#e6ebf0]">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <Award className="h-5 w-5 text-[#c59b27] shrink-0" />
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-widest text-[#9aa7b0]">
+                          Selected Charter &amp; Scenario
+                        </p>
+                        <p className="font-serif text-base font-bold text-[#f8f5ee]">
+                          {selectedScenario.title} — {selectedScenario.rewardBadge}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="rounded bg-[#253036] px-2.5 py-1 font-mono text-[10px] text-[#ddb74b]">
+                      {selectedScenario.objectiveLabels.length} Objectives
+                    </span>
                   </div>
                 </div>
               </div>

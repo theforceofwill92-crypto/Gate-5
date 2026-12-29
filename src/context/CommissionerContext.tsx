@@ -11,6 +11,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { createStarterRosterSnapshot } from '../data/starterRoster';
@@ -94,6 +95,64 @@ import {
   updateEndowmentContributionRate,
   upgradeSanctuaryTier,
 } from '../engine/aftercareAlmanacEngine';
+import {
+  createStarterPrecedentLog,
+  createSurfaceSwitchOrder,
+  generateSeasonalWeatherFronts,
+  PROTEST_RULING_LABELS,
+  resolveProtestHearing,
+} from '../engine/filmRoomWeatherEngine';
+import {
+  createCrossBorderRequest,
+  createStarterExoticPools,
+  createStarterLicenseRequests,
+  createStarterReciprocityTreaties,
+  EXOTIC_POOL_LABELS,
+  processWeeklyExoticCarryover,
+  ruleOnLicenseRequest,
+} from '../engine/reciprocityExoticsEngine';
+import {
+  analyzeSplitBSample,
+  collectAntiDopingSample,
+  computeWeeklyHospitalityRevenue,
+  createStarterBioPassports,
+  createStarterMarqueeSponsors,
+  createStarterVenueHospitality,
+  evaluateWeeklySponsorActivations,
+  runWeeklyRandomBarnRaids,
+  upgradeVenueHospitalityProfile,
+} from '../engine/hospitalityAntiDopingEngine';
+import {
+  applyGuildBargainingAction,
+  createStarterFixedOddsOperators,
+  createStarterLaborGuilds,
+  processLaborGuildsWeeklyTick,
+} from '../engine/laborFixedOddsEngine';
+import {
+  callSummitFloorVote,
+  commitSummitSubsidy,
+  conveneAnnualSummitResolutions,
+  createPressConferenceSession,
+  createStarterPressSessions,
+  grantRegionalExemption,
+  RESOLUTION_CATEGORY_LABELS,
+} from '../engine/summitPressEngine';
+import {
+  applyWorldCupPointAwards,
+  computeWorldCupAwardsForRace,
+  createStarterNamingAssets,
+  createStarterNamingBids,
+  createStarterWorldCupStandings,
+  evaluateNamingBidAward,
+  runWorldCupFinaleWeekend,
+  WORLD_CUP_REGION_LABELS,
+} from '../engine/worldCupNamingEngine';
+import {
+  appendExecutiveSnapshot,
+  createBaselineExecutiveSnapshot,
+  formatExecutiveWeekLabel,
+} from '../engine/executiveInboxEngine';
+import type { WeeklyExecutiveSnapshot } from '../types/executiveInbox';
 import type {
   AftercareEndowmentState,
   AftercarePlacement,
@@ -101,6 +160,33 @@ import type {
   RivalCommissionerBenchmark,
   SanctuaryFacility,
 } from '../types/aftercareAndAlmanac';
+import type {
+  PrecedentRulingEntry,
+  ProtestHearingCase,
+  ProtestRuling,
+  RegionalWeatherFront,
+  SurfaceSwitchOrder,
+} from '../types/filmRoomAndWeather';
+import type {
+  CarryoverSnapshot,
+  CrossBorderLicenseRequest,
+  ExoticPoolConfig,
+  ExoticPoolType,
+  ReciprocityTreaty,
+} from '../types/reciprocityAndExotics';
+import type {
+  AntiDopingSample,
+  BiologicalPassport,
+  HospitalityTier,
+  MarqueeSponsorDeal,
+  SampleCollectionType,
+  VenueHospitalityProfile,
+} from '../types/hospitalityAndAntiDoping';
+import type {
+  FixedOddsOperator,
+  LaborGuildState,
+  ToteBookieSplitSnapshot,
+} from '../types/laborAndFixedOdds';
 import type {
   ApprenticeProfile,
   CapitalProjectType,
@@ -141,6 +227,15 @@ import type {
   TripleCrownLedgerEntry,
 } from '../types/renewalsAndRecords';
 import type {
+  PressConferenceSession,
+  SummitResolution,
+} from '../types/summitAndPress';
+import type {
+  NamingRightsAsset,
+  NamingRightsBid,
+  RegionalCupStanding,
+} from '../types/worldCupAndNaming';
+import type {
   QuarantineShipment,
   ShipmentProtocolTier,
   SurfaceTelemetry,
@@ -159,10 +254,21 @@ import type {
   RaceFinishResult,
   ScheduledRace,
   StewardsInquiryRecord,
+  SurfaceType,
   WeatherCondition,
 } from '../types/racing';
 
 export type SaveSlotId = 1 | 2 | 3;
+export type SaveSlotKey = 'slot_1' | 'slot_2' | 'slot_3';
+
+export interface SaveWriteResult {
+  ok: boolean;
+  slot: SaveSlotId;
+  slotId: SaveSlotKey;
+  error?: string;
+  quotaExceeded?: boolean;
+  writeSequence?: number;
+}
 
 export interface CrisisChoice {
   id: string;
@@ -245,6 +351,7 @@ export interface CommissionerState {
   lastFinancialReport: WeeklyFinancialReport | null;
   financialHistory: WeeklyFinancialReport[];
   activeSlot: SaveSlotId;
+  slotId: SaveSlotKey;
   lastSavedAt: string | null;
   shipments: QuarantineShipment[];
   syndicates: SyndicateFaction[];
@@ -274,6 +381,29 @@ export interface CommissionerState {
   aftercarePlacements: AftercarePlacement[];
   aftercareEndowment: AftercareEndowmentState;
   rivalBenchmarks: RivalCommissionerBenchmark[];
+  protestCases: ProtestHearingCase[];
+  precedentLog: PrecedentRulingEntry[];
+  weatherFronts: RegionalWeatherFront[];
+  surfaceSwitches: SurfaceSwitchOrder[];
+  reciprocityTreaties: ReciprocityTreaty[];
+  licenseRequests: CrossBorderLicenseRequest[];
+  exoticPools: ExoticPoolConfig[];
+  carryoverHistory: CarryoverSnapshot[];
+  venueHospitality: VenueHospitalityProfile[];
+  marqueeSponsors: MarqueeSponsorDeal[];
+  bioPassports: BiologicalPassport[];
+  dopingSamples: AntiDopingSample[];
+  barnRaidIntensity: number;
+  laborGuilds: LaborGuildState[];
+  fixedOddsOperators: FixedOddsOperator[];
+  toteBookieSnapshots: ToteBookieSplitSnapshot[];
+  summitResolutions: SummitResolution[];
+  pressSessions: PressConferenceSession[];
+  boardConfidenceOffset: number;
+  worldCupStandings: RegionalCupStanding[];
+  namingAssets: NamingRightsAsset[];
+  namingBids: NamingRightsBid[];
+  executiveHistory: WeeklyExecutiveSnapshot[];
 }
 
 export interface CommissionerContextValue extends CommissionerState {
@@ -287,7 +417,8 @@ export interface CommissionerContextValue extends CommissionerState {
     raceId: string,
     results: RaceFinishResult[],
     inquiry?: Omit<StewardsInquiryRecord, 'id'>,
-    newOddsAlerts?: OddsDriftAlert[]
+    newOddsAlerts?: OddsDriftAlert[],
+    protestCase?: ProtestHearingCase | null
   ) => void;
   inductIntoHallOfFame: (horseId: string, citation: string) => void;
   pushNewsItem: (
@@ -381,16 +512,88 @@ export interface CommissionerContextValue extends CommissionerState {
     targetTrack?: AftercareTrack
   ) => { ok: boolean; error?: string };
   upgradeSanctuary: (sanctuaryId: string) => { ok: boolean; error?: string };
-  saveToSlot: (slot: SaveSlotId) => void;
+  recordProtestCase: (protestCase: ProtestHearingCase) => void;
+  ruleOnProtestHearing: (caseId: string, ruling: Exclude<ProtestRuling, 'OPEN'>) => void;
+  issueSurfaceSwitch: (raceId: string, targetSurface: SurfaceType, reason?: string) => void;
+  postponeRaceOneWeek: (raceId: string) => void;
+  toggleTreatySetting: (
+    treatyId: string,
+    field: 'mutualBanEnforcement' | 'stewardExchangeActive'
+  ) => void;
+  decideLicenseRequest: (
+    requestId: string,
+    action: 'APPROVE' | 'ENFORCE_BAN' | 'TEMPORARY_STAY' | 'SUSPEND_TREATY'
+  ) => void;
+  updateExoticPoolConfig: (
+    poolType: ExoticPoolType,
+    patch: Partial<
+      Pick<
+        ExoticPoolConfig,
+        'takeoutRate' | 'baseBetUsd' | 'jackpotSharePct' | 'mandatoryPayoutWeek'
+      >
+    >
+  ) => void;
+  updateVenueTicketPrice: (
+    racecourseId: string,
+    tier: HospitalityTier,
+    priceUsd: number
+  ) => void;
+  upgradeVenueHospitality: (racecourseId: string) => { ok: boolean; error?: string };
+  setBarnRaidIntensity: (level: number) => void;
+  dispatchTargetedSample: (
+    horseId: string,
+    collectionType: SampleCollectionType
+  ) => void;
+  orderSplitBSample: (sampleId: string) => void;
+  performGuildBargaining: (
+    guildId: string,
+    action: 'RENOVATE_DORMITORY' | 'RATIFY_WAGE_HEALTH' | 'COOLING_OFF_MEDIATION'
+  ) => { ok: boolean; error?: string };
+  updateFixedOddsOperator: (
+    operatorId: string,
+    patch: Partial<
+      Pick<
+        FixedOddsOperator,
+        'sourceMarketFeePct' | 'minimumBetLiabilityUsd' | 'integrityFeedSubscribed' | 'licenseStatus'
+      >
+    >
+  ) => void;
+  conveneAnnualSummit: () => void;
+  lobbySummitBloc: (
+    resolutionId: string,
+    region: TravelRegion,
+    mode: 'EXEMPTION' | 'SUBSIDY'
+  ) => { ok: boolean; error?: string };
+  callSummitVote: (
+    resolutionId: string
+  ) => { ok: boolean; ratified: boolean; error?: string };
+  answerPressQuestion: (sessionId: string, optionId: string) => void;
+  simulateWorldCupFinale: () => {
+    championRegion: TravelRegion;
+    bonusUsd: number;
+    awayWinsCount: number;
+    summaryLines: string[];
+  };
+  awardNamingRightsBid: (bidId: string) => { ok: boolean; error?: string };
+  rejectNamingRightsBid: (bidId: string) => void;
+  storageError: string | null;
+  clearStorageError: () => void;
+  saveToSlot: (slot: SaveSlotId) => SaveWriteResult;
   loadFromSlot: (slot: SaveSlotId) => boolean;
   deleteSlot: (slot: SaveSlotId) => void;
   listSaveSlots: () => SaveSlotSummary[];
   exportSaveJson: () => string;
   importSaveJson: (rawJson: string) => { ok: boolean; error?: string };
-  resetNewSeason: () => void;
+  resetNewSeason: (overrides?: {
+    treasuryUsd?: number;
+    publicTrust?: number;
+    horseWelfareRating?: number;
+    barnRaidIntensity?: number;
+    enabledDisciplines?: Discipline[];
+  }) => void;
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 12;
 const ALL_DISCIPLINES: Discipline[] = [
   'FLAT_TURF',
   'FLAT_DIRT',
@@ -400,6 +603,15 @@ const ALL_DISCIPLINES: Discipline[] = [
 ];
 const ACTIVE_SLOT_STORAGE_KEY = 'ttc_commissioner_active_slot';
 const slotKey = (slot: SaveSlotId): string => `ttc_commissioner_save_slot_${slot}`;
+const formatSlotId = (slot: SaveSlotId): SaveSlotKey => `slot_${slot}` as SaveSlotKey;
+
+function parseSlotId(raw: unknown, fallback: SaveSlotId = 1): SaveSlotId {
+  if (raw === 1 || raw === '1' || raw === 'slot_1') return 1;
+  if (raw === 2 || raw === '2' || raw === 'slot_2') return 2;
+  if (raw === 3 || raw === '3' || raw === 'slot_3') return 3;
+  return fallback;
+}
+
 const MAX_NEWS_ITEMS = 60;
 const MAX_FINANCIAL_HISTORY = 48;
 
@@ -481,6 +693,34 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
   const sanctuaries = createStarterSanctuaries();
   const aftercareEndowment = createStarterAftercareEndowment();
   const rivalBenchmarks = createRivalCommissionerBenchmarks();
+  const precedentLog = createStarterPrecedentLog(2026);
+  const weatherFronts = generateSeasonalWeatherFronts(2026, roster.racecourses);
+  const reciprocityTreaties = createStarterReciprocityTreaties();
+  const exoticPools = createStarterExoticPools();
+  const licenseRequests = createStarterLicenseRequests(
+    allStarterHumans,
+    roster.calendar,
+    roster.racecourses
+  );
+  const venueHospitality = createStarterVenueHospitality(roster.racecourses);
+  const marqueeSponsors = createStarterMarqueeSponsors(roster.calendar);
+  const bioPassports = createStarterBioPassports(roster.horses, 2026);
+  const laborGuilds = createStarterLaborGuilds(2026);
+  const fixedOddsOperators = createStarterFixedOddsOperators();
+  const summitResolutions = conveneAnnualSummitResolutions({
+    seasonYear: 2026,
+    schedule: roster.calendar,
+    racecourses: roster.racecourses,
+    treaties: reciprocityTreaties,
+  });
+  const pressSessions = createStarterPressSessions(2026);
+  const worldCupStandings = createStarterWorldCupStandings(
+    2026,
+    roster.horses,
+    allStarterHumans
+  );
+  const namingAssets = createStarterNamingAssets(roster.racecourses);
+  const namingBids = createStarterNamingBids(namingAssets);
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -526,6 +766,7 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
     lastFinancialReport: null,
     financialHistory: [],
     activeSlot: slot,
+    slotId: formatSlotId(slot),
     lastSavedAt: nowIso,
     shipments,
     syndicates,
@@ -554,6 +795,38 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
     aftercarePlacements: [],
     aftercareEndowment,
     rivalBenchmarks,
+    protestCases: [],
+    precedentLog,
+    weatherFronts,
+    surfaceSwitches: [],
+    reciprocityTreaties,
+    licenseRequests,
+    exoticPools,
+    carryoverHistory: [],
+    venueHospitality,
+    marqueeSponsors,
+    bioPassports,
+    dopingSamples: [],
+    barnRaidIntensity: 2,
+    laborGuilds,
+    fixedOddsOperators,
+    toteBookieSnapshots: [],
+    summitResolutions,
+    pressSessions,
+    boardConfidenceOffset: 0,
+    worldCupStandings,
+    namingAssets,
+    namingBids,
+    executiveHistory: [
+      createBaselineExecutiveSnapshot({
+        seasonYear: 2026,
+        week: 1,
+        treasuryUsd: 14_500_000,
+        publicTrust: 82,
+        horseWelfareRating: 86,
+        boardConfidenceOffset: 0,
+      }),
+    ],
     lastDiagnostics: [
       {
         key: 'boot',
@@ -675,10 +948,9 @@ function validateImportedState(parsed: unknown): CommissionerState | null {
   if (!audited) return null;
   const candidate = parsed as Partial<CommissionerState>;
 
-  const slotCandidate: SaveSlotId =
-    candidate.activeSlot === 1 || candidate.activeSlot === 2 || candidate.activeSlot === 3
-      ? candidate.activeSlot
-      : 1;
+  const rawSlotValue =
+    (candidate as { slotId?: unknown }).slotId ?? candidate.activeSlot;
+  const slotCandidate: SaveSlotId = parseSlotId(rawSlotValue, 1);
 
   return {
     schemaVersion: audited.schemaVersion,
@@ -705,6 +977,7 @@ function validateImportedState(parsed: unknown): CommissionerState | null {
       ? candidate.financialHistory.slice(0, MAX_FINANCIAL_HISTORY)
       : [],
     activeSlot: slotCandidate,
+    slotId: formatSlotId(slotCandidate),
     lastSavedAt: new Date().toISOString(),
     shipments: audited.shipments,
     syndicates: audited.syndicates,
@@ -733,8 +1006,63 @@ function validateImportedState(parsed: unknown): CommissionerState | null {
     aftercarePlacements: audited.aftercarePlacements,
     aftercareEndowment: audited.aftercareEndowment,
     rivalBenchmarks: audited.rivalBenchmarks,
+    protestCases: audited.protestCases,
+    precedentLog: audited.precedentLog,
+    weatherFronts: audited.weatherFronts,
+    surfaceSwitches: audited.surfaceSwitches,
+    reciprocityTreaties: audited.reciprocityTreaties,
+    licenseRequests: audited.licenseRequests,
+    exoticPools: audited.exoticPools,
+    carryoverHistory: audited.carryoverHistory,
+    venueHospitality: audited.venueHospitality,
+    marqueeSponsors: audited.marqueeSponsors,
+    bioPassports: audited.bioPassports,
+    dopingSamples: audited.dopingSamples,
+    barnRaidIntensity: audited.barnRaidIntensity,
+    laborGuilds: audited.laborGuilds,
+    fixedOddsOperators: audited.fixedOddsOperators,
+    toteBookieSnapshots: audited.toteBookieSnapshots,
+    summitResolutions: audited.summitResolutions,
+    pressSessions: audited.pressSessions,
+    boardConfidenceOffset: audited.boardConfidenceOffset,
+    worldCupStandings: audited.worldCupStandings,
+    namingAssets: audited.namingAssets,
+    namingBids: audited.namingBids,
+    executiveHistory: audited.executiveHistory,
     lastDiagnostics: audited.diagnostics,
   };
+}
+
+interface QueuedSlotWrite {
+  slot: SaveSlotId;
+  state: CommissionerState;
+  seq: number;
+  setActivePointer: boolean;
+}
+
+const pendingWriteQueue: QueuedSlotWrite[] = [];
+const lastWrittenSeqBySlot = new Map<SaveSlotId, number>();
+let nextWriteSeq = 0;
+let isDrainingWriteQueue = false;
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { name?: string; code?: number };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
+}
+
+function cancelQueuedWritesForSlot(slot: SaveSlotId): void {
+  for (let i = pendingWriteQueue.length - 1; i >= 0; i -= 1) {
+    if (pendingWriteQueue[i].slot === slot) {
+      pendingWriteQueue.splice(i, 1);
+    }
+  }
+  lastWrittenSeqBySlot.delete(slot);
 }
 
 function readSlotFromStorage(slot: SaveSlotId): CommissionerState | null {
@@ -743,24 +1071,125 @@ function readSlotFromStorage(slot: SaveSlotId): CommissionerState | null {
   try {
     const raw = storage.getItem(slotKey(slot));
     if (!raw) return null;
-    return validateImportedState(JSON.parse(raw));
+    const validated = validateImportedState(JSON.parse(raw));
+    if (!validated) return null;
+    // Enforce slot isolation on load so a payload copied across keys adopts its physical slot identity.
+    return { ...validated, activeSlot: slot, slotId: formatSlotId(slot) };
   } catch {
     return null;
   }
 }
 
-function writeSlotToStorage(slot: SaveSlotId, state: CommissionerState): void {
+function writeSlotPayloadAtomic(
+  slot: SaveSlotId,
+  state: CommissionerState,
+  seq: number,
+  setActivePointer: boolean
+): SaveWriteResult {
+  const slotId = formatSlotId(slot);
   const storage = getStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(ACTIVE_SLOT_STORAGE_KEY, String(slot));
-    storage.setItem(
-      slotKey(slot),
-      JSON.stringify({ ...state, activeSlot: slot, lastSavedAt: new Date().toISOString() })
-    );
-  } catch {
-    // Quota or private-mode errors are swallowed safely to keep session running.
+  if (!storage) {
+    return {
+      ok: false,
+      slot,
+      slotId,
+      error: 'Browser localStorage is unavailable. Export a JSON snapshot to back up your charter.',
+    };
   }
+
+  const stampedPayload: CommissionerState = {
+    ...state,
+    schemaVersion: SCHEMA_VERSION,
+    activeSlot: slot,
+    slotId,
+    lastSavedAt: new Date().toISOString(),
+  };
+
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(stampedPayload);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Unknown serialization error';
+    return {
+      ok: false,
+      slot,
+      slotId,
+      error: `Save failed (${slotId}): unable to serialize charter state to JSON (${detail}).`,
+    };
+  }
+
+  try {
+    // Write payload record first so the active-slot pointer never references a failed/partial write.
+    storage.setItem(slotKey(slot), serialized);
+    if (setActivePointer) {
+      storage.setItem(ACTIVE_SLOT_STORAGE_KEY, String(slot));
+    }
+    lastWrittenSeqBySlot.set(slot, seq);
+    return { ok: true, slot, slotId, writeSequence: seq };
+  } catch (err) {
+    const quota = isQuotaError(err);
+    const detail = err instanceof Error ? err.message : 'Storage write rejected';
+    return {
+      ok: false,
+      slot,
+      slotId,
+      quotaExceeded: quota,
+      error: quota
+        ? `Save failed (${slotId}): browser storage quota exceeded. Delete an unused save slot or export JSON to preserve progress.`
+        : `Save failed (${slotId}): localStorage write error (${detail}).`,
+    };
+  }
+}
+
+/**
+ * Serializes all localStorage writes through an ordered queue guard so rapid clicks
+ * or overlapping React commits cannot overwrite newer state snapshots with stale data.
+ */
+function enqueueSlotWrite(
+  slot: SaveSlotId,
+  state: CommissionerState,
+  setActivePointer = true
+): SaveWriteResult {
+  const seq = ++nextWriteSeq;
+  // Drop any older queued write targeting the same slot so only the newest snapshot commits.
+  for (let i = pendingWriteQueue.length - 1; i >= 0; i -= 1) {
+    if (pendingWriteQueue[i].slot === slot && pendingWriteQueue[i].seq < seq) {
+      pendingWriteQueue.splice(i, 1);
+    }
+  }
+  pendingWriteQueue.push({ slot, state, seq, setActivePointer });
+
+  if (isDrainingWriteQueue) {
+    return { ok: true, slot, slotId: formatSlotId(slot), writeSequence: seq };
+  }
+
+  isDrainingWriteQueue = true;
+  let lastResultForCaller: SaveWriteResult = {
+    ok: true,
+    slot,
+    slotId: formatSlotId(slot),
+    writeSequence: seq,
+  };
+  try {
+    while (pendingWriteQueue.length > 0) {
+      const next = pendingWriteQueue.shift();
+      if (!next) continue;
+      const lastCommitted = lastWrittenSeqBySlot.get(next.slot) ?? 0;
+      if (next.seq < lastCommitted) continue;
+      const res = writeSlotPayloadAtomic(
+        next.slot,
+        next.state,
+        next.seq,
+        next.setActivePointer
+      );
+      if (next.seq === seq || !res.ok) {
+        lastResultForCaller = res;
+      }
+    }
+  } finally {
+    isDrainingWriteQueue = false;
+  }
+  return lastResultForCaller;
 }
 
 const CommissionerContext = createContext<CommissionerContextValue | null>(null);
@@ -773,13 +1202,27 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
   const [state, setState] = useState<CommissionerState>(() => {
     const storage = getStorage();
     const rawSlot = storage?.getItem(ACTIVE_SLOT_STORAGE_KEY);
-    const preferredSlot: SaveSlotId = rawSlot === '2' ? 2 : rawSlot === '3' ? 3 : 1;
+    const preferredSlot: SaveSlotId = parseSlotId(rawSlot, 1);
     return readSlotFromStorage(preferredSlot) ?? createInitialState(preferredSlot);
   });
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const latestStateRef = useRef<CommissionerState>(state);
+  const suppressedAutoSaveStateRef = useRef<CommissionerState | null>(null);
 
-  // Automatic LocalStorage persistence whenever commissioner state updates.
+  latestStateRef.current = state;
+
+  const clearStorageError = useCallback(() => {
+    setStorageError(null);
+  }, []);
+
+  // Automatic queued LocalStorage persistence whenever commissioner state updates.
   useEffect(() => {
-    writeSlotToStorage(state.activeSlot, state);
+    if (suppressedAutoSaveStateRef.current === state) return;
+    suppressedAutoSaveStateRef.current = null;
+    const result = enqueueSlotWrite(state.activeSlot, state, true);
+    if (!result.ok && result.error) {
+      setStorageError(result.error);
+    }
   }, [state]);
 
   const pushNewsItem = useCallback(
@@ -822,6 +1265,12 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       auctionCommissionRevenue: 0,
       capitalProjects: state.capitalProjects,
       aftercareEndowment: state.aftercareEndowment,
+      exoticPools: state.exoticPools,
+      venueHospitality: state.venueHospitality,
+      marqueeSponsors: state.marqueeSponsors,
+      weatherFronts: state.weatherFronts,
+      fixedOddsOperators: state.fixedOddsOperators,
+      namingAssets: state.namingAssets,
     });
 
     setState((prev) => {
@@ -840,7 +1289,8 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           course,
           weatherForecast,
           nextWeek,
-          prev.capitalProjects
+          prev.capitalProjects,
+          prev.weatherFronts
         );
         return {
           ...drifted,
@@ -992,6 +1442,11 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
               priorReportCard: prev.seasonReports[0] ?? null,
               aftercarePlacements: prev.aftercarePlacements,
               sanctuaries: prev.sanctuaries,
+              reciprocityTreaties: prev.reciprocityTreaties,
+              licenseRequests: prev.licenseRequests,
+              fixedOddsOperators: prev.fixedOddsOperators,
+              summitResolutions: prev.summitResolutions,
+              pressBoardConfidenceDelta: prev.boardConfidenceOffset,
             }),
             ...prev.seasonReports.filter((r) => r.seasonYear !== prev.seasonYear),
           ]
@@ -1059,13 +1514,188 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       ).length;
       const waitlistBacklash = waitlistCount > 0 && nextWeek % 4 === 0 ? -Math.min(3, waitlistCount) : 0;
 
+      const carryoverTick = processWeeklyExoticCarryover({
+        exoticPools: prev.exoticPools,
+        seasonYear: prev.seasonYear,
+        week: prev.currentWeek,
+        racecourseId: updatedCourses[0]?.id ?? 'crs_01',
+        totalHandle: report.totalHandle,
+      });
+      const carryoverNews: NewsItem[] = carryoverTick.note
+        ? [
+            {
+              id: `news_carry_${prev.seasonYear}_${prev.currentWeek}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: 'ECONOMY',
+              headline: carryoverTick.snapshot?.wasMandatoryPayout
+                ? 'Mandatory Pick 6 Jackpot Payout'
+                : 'Pick 6 Jackpot Update',
+              body: carryoverTick.note,
+              timestamp: nowIso,
+            },
+          ]
+        : [];
+      const nextWeatherFronts = rolledSeason
+        ? generateSeasonalWeatherFronts(nextYear, updatedCourses)
+        : prev.weatherFronts;
+
+      const hospTick = computeWeeklyHospitalityRevenue({
+        weekRaces: prev.schedule.filter((r) => r.week === prev.currentWeek),
+        racecourses: prev.racecourses,
+        venueHospitality: prev.venueHospitality,
+        marqueeSponsors: prev.marqueeSponsors,
+        week: prev.currentWeek,
+        exoticPools: prev.exoticPools,
+        weatherFronts: prev.weatherFronts,
+        publicTrust: prev.publicTrust,
+      });
+      const confirmedPosIds = new Set(
+        prev.dopingSamples
+          .filter((s) => s.bSampleStatus === 'CONFIRMED_POSITIVE')
+          .map((s) => s.horseId)
+      );
+      const sponsorTick = evaluateWeeklySponsorActivations({
+        marqueeSponsors: prev.marqueeSponsors,
+        weekSnapshots: hospTick.snapshots,
+        publicTrust: nextTrust,
+        confirmedPositiveHorseIds: confirmedPosIds,
+        schedule: prev.schedule,
+      });
+      const raidTick = runWeeklyRandomBarnRaids({
+        horses: updatedHorses,
+        passports: prev.bioPassports,
+        intensity: prev.barnRaidIntensity,
+        seasonYear: nextYear,
+        week: nextWeek,
+        existingSamplesCount: prev.dopingSamples.length,
+      });
+      const labNews: NewsItem[] = [
+        ...sponsorTick.events.map((ev, i) => ({
+          id: `news_spn_${nextYear}_${nextWeek}_${i}`,
+          seasonYear: nextYear,
+          week: nextWeek,
+          category: ev.category,
+          headline: ev.headline,
+          body: ev.body,
+          timestamp: nowIso,
+        })),
+        ...raidTick.newSamples
+          .filter((s) => s.aSampleResult === 'ADVERSE_ANALYTICAL')
+          .map((s) => ({
+            id: `news_ad_alert_${s.id}`,
+            seasonYear: nextYear,
+            week: nextWeek,
+            category: 'STEWARDS' as const,
+            headline: `Adverse A-Sample (${s.chainOfCustodyCode})`,
+            body: `${s.detectedSubstanceClass ?? 'Prohibited agent'} detected during barn raid; provisional hold active pending split B-sample.`,
+            timestamp: nowIso,
+          })),
+      ];
+
+      const laborTick = processLaborGuildsWeeklyTick({
+        laborGuilds: prev.laborGuilds,
+        weekRaces: prev.schedule.filter((r) => r.week === nextWeek),
+        weatherFronts: prev.weatherFronts,
+        week: nextWeek,
+      });
+      const laborNews: NewsItem[] = laborTick.alerts.map((al, i) => ({
+        id: `news_lab_gld_${nextYear}_${nextWeek}_${i}`,
+        seasonYear: nextYear,
+        week: nextWeek,
+        category: 'CRISIS',
+        headline: al.headline,
+        body: al.body,
+        timestamp: nowIso,
+      }));
+
+      const newStoppages = laborTick.updatedGuilds.filter(
+        (g) =>
+          g.status === 'ACTIVE_STOPPAGE' &&
+          prev.laborGuilds.find((p) => p.id === g.id)?.status !== 'ACTIVE_STOPPAGE'
+      );
+      const laborPressEvents: PressConferenceSession[] = newStoppages.map((g, idx) =>
+        createPressConferenceSession({
+          id: `press_labor_${nextYear}_w${nextWeek}_${g.id}_${idx}`,
+          seasonYear: nextYear,
+          week: nextWeek,
+          topic: 'LABOR_DISPUTE',
+          headline: `Backstretch Stoppage Erupts in ${g.region.replace(/_/g, ' ')}`,
+          outletName: 'Daily Racing Wire',
+          reporterName: 'Marcus Delgado',
+          promptQuestion: `With ${g.role.replace(/_/g, ' ').toLowerCase()} walking off the job (morale ${g.morale}/100, strike risk ${g.strikeRiskPct}%), will you fund dormitory renovations and ratify a wage bump before upcoming graded cards?`,
+        })
+      );
+      const nextSummitResolutions = rolledSeason
+        ? [
+            ...conveneAnnualSummitResolutions({
+              seasonYear: nextYear,
+              schedule: nextSchedule,
+              racecourses: capitalTick.racecourses,
+              treaties: prev.reciprocityTreaties,
+            }),
+            ...prev.summitResolutions,
+          ].slice(0, 24)
+        : prev.summitResolutions;
+      const nextPressSessions =
+        laborPressEvents.length > 0
+          ? [...laborPressEvents, ...prev.pressSessions].slice(0, 40)
+          : prev.pressSessions;
+
+      const nextWorldCupStandings = rolledSeason
+        ? createStarterWorldCupStandings(nextYear, updatedHorses, updatedHumans)
+        : prev.worldCupStandings;
+      const nextNamingAssets = rolledSeason
+        ? prev.namingAssets.map((a) => {
+            const left = Math.max(0, a.contractYearsRemaining - 1);
+            return left === 0 && a.contractYearsRemaining > 0
+              ? {
+                  ...a,
+                  incumbentPartnerName: null,
+                  contractYearsRemaining: 0,
+                  annualFeeUsd: 0,
+                }
+              : { ...a, contractYearsRemaining: left };
+          })
+        : prev.namingAssets;
+
+      const nextTreasury =
+        prev.treasury +
+        report.netCashflow +
+        sponsorTick.bonusPayoutUsd -
+        raidTick.totalLabCostUsd;
+      const nextPublicTrustClamped = clampMetric(nextTrust + waitlistBacklash);
+      const nextWelfareClamped = clampMetric(
+        nextWelfare + capitalTick.welfareDelta + waitlistBacklash
+      );
+      const nextBoardConfidence = clampMetric(
+        Math.round((nextPublicTrustClamped + nextWelfareClamped) / 2 + prev.boardConfidenceOffset)
+      );
+      const nextExecutiveHistory = appendExecutiveSnapshot(prev.executiveHistory, {
+        seasonYear: prev.seasonYear,
+        week: prev.currentWeek,
+        label: formatExecutiveWeekLabel(prev.seasonYear, prev.currentWeek),
+        treasuryUsd: Math.round(nextTreasury),
+        pariMutuelHandleUsd: Math.max(
+          0,
+          Math.round(report.toteBookieSnapshot?.pariMutuelHandleUsd ?? report.totalHandle)
+        ),
+        fixedOddsTurnoverUsd: Math.max(
+          0,
+          Math.round(report.toteBookieSnapshot?.fixedOddsTurnoverUsd ?? 0)
+        ),
+        publicTrust: nextPublicTrustClamped,
+        horseWelfareRating: nextWelfareClamped,
+        boardConfidence: nextBoardConfidence,
+      });
+
       return {
         ...prev,
         seasonYear: nextYear,
         currentWeek: nextWeek,
-        treasury: prev.treasury + report.netCashflow,
-        publicTrust: clampMetric(nextTrust + waitlistBacklash),
-        horseWelfareRating: clampMetric(nextWelfare + capitalTick.welfareDelta + waitlistBacklash),
+        treasury: nextTreasury,
+        publicTrust: nextPublicTrustClamped,
+        horseWelfareRating: nextWelfareClamped,
         racecourses: capitalTick.racecourses,
         horses: updatedHorses,
         humans: academyRoll.newActors.length > 0 ? [...updatedHumans, ...academyRoll.newActors] : updatedHumans,
@@ -1073,7 +1703,15 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
         activeCrisis: triggeredCrisis,
         lastFinancialReport: report,
         financialHistory: [report, ...prev.financialHistory].slice(0, MAX_FINANCIAL_HISTORY),
-        newsFeed: [...capitalNews, ...newItems, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+        executiveHistory: nextExecutiveHistory,
+        newsFeed: [
+          ...laborNews,
+          ...labNews,
+          ...carryoverNews,
+          ...capitalNews,
+          ...newItems,
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
         shipments: ops.shipments,
         syndicates: ops.syndicates,
         vetRecords: ops.vetRecords,
@@ -1089,6 +1727,23 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           : prev.apprentices,
         capitalProjects: capitalTick.capitalProjects,
         aftercareEndowment: nextEndowment,
+        weatherFronts: nextWeatherFronts,
+        exoticPools: carryoverTick.exoticPools,
+        carryoverHistory: carryoverTick.snapshot
+          ? [carryoverTick.snapshot, ...prev.carryoverHistory].slice(0, 60)
+          : prev.carryoverHistory,
+        venueHospitality: hospTick.updatedProfiles.length > 0 ? hospTick.updatedProfiles : prev.venueHospitality,
+        marqueeSponsors: sponsorTick.updatedSponsors,
+        bioPassports: raidTick.updatedPassports,
+        dopingSamples: [...raidTick.newSamples, ...prev.dopingSamples].slice(0, 80),
+        laborGuilds: laborTick.updatedGuilds,
+        toteBookieSnapshots: report.toteBookieSnapshot
+          ? [report.toteBookieSnapshot, ...prev.toteBookieSnapshots].slice(0, 60)
+          : prev.toteBookieSnapshots,
+        summitResolutions: nextSummitResolutions,
+        pressSessions: nextPressSessions,
+        worldCupStandings: nextWorldCupStandings,
+        namingAssets: nextNamingAssets,
         lastSavedAt: nowIso,
       };
     });
@@ -1312,7 +1967,8 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       raceId: string,
       results: RaceFinishResult[],
       inquiry?: Omit<StewardsInquiryRecord, 'id'>,
-      newOddsAlerts?: OddsDriftAlert[]
+      newOddsAlerts?: OddsDriftAlert[],
+      protestCase?: ProtestHearingCase | null
     ) => {
       setState((prev) => {
         const resultByHorse = new Map(results.map((r) => [r.horseId, r]));
@@ -1364,6 +2020,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
         let nextTrackRecords = prev.trackRecords;
         let nextTripleCrownLedger = prev.tripleCrownLedger;
         const extraNews: NewsItem[] = [];
+        const extraPressSessions: PressConferenceSession[] = [];
         const completedRace = updatedSchedule.find((r) => r.id === raceId);
         const winningResult = results.find((r) => r.placedPosition === 1);
 
@@ -1392,6 +2049,18 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
                   : `Established inaugural benchmark at ${racecourse.name} (${completedRace.distanceFurlongs}f ${racecourse.surface}).`,
                 timestamp: new Date().toISOString(),
               });
+              extraPressSessions.push(
+                createPressConferenceSession({
+                  id: `press_rec_${raceId}_${Date.now()}`,
+                  seasonYear: prev.seasonYear,
+                  week: prev.currentWeek,
+                  topic: 'TRACK_RECORD_OR_TRIPLE_CROWN',
+                  headline: `${winnerHorse.name} Shatters Track Record (${check.newRecord.formattedTime})`,
+                  outletName: 'Thoroughbred Herald',
+                  reporterName: 'Evelyn Sato',
+                  promptQuestion: `After ${winnerHorse.name} posted ${check.newRecord.formattedTime} at ${racecourse.name}, skeptics are already asking whether the ${racecourse.surface} surface was tuned abnormally fast. How do you answer them?`,
+                })
+              );
             }
           }
 
@@ -1471,6 +2140,56 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           timestamp: new Date().toISOString(),
         }));
 
+        const nextProtestCases =
+          protestCase && !prev.protestCases.some((p) => p.id === protestCase.id)
+            ? [protestCase, ...prev.protestCases].slice(0, 40)
+            : prev.protestCases;
+
+        let nextLicenseRequests = prev.licenseRequests;
+        if (completedRace) {
+          const course = prev.racecourses.find((c) => c.id === completedRace.racecourseId);
+          if (course) {
+            const generated: CrossBorderLicenseRequest[] = [];
+            for (const res of results.slice(0, 3)) {
+              const horse = updatedHorses.find((h) => h.id === res.horseId);
+              const actor = appUpdate.humans.find((a) => a.id === res.jockeyOrDriverId);
+              if (horse && actor && horse.homeRegion !== course.homeRegion) {
+                const req = createCrossBorderRequest({
+                  actor,
+                  originRegion: horse.homeRegion,
+                  targetRegion: course.homeRegion,
+                  targetRaceId: completedRace.id,
+                  requestedWeek: completedRace.week,
+                });
+                if (req && !prev.licenseRequests.some((lr) => lr.id === req.id)) {
+                  generated.push(req);
+                }
+              }
+            }
+            if (generated.length > 0) {
+              nextLicenseRequests = [...generated, ...prev.licenseRequests].slice(0, 40);
+            }
+          }
+        }
+
+        let nextWorldCupStandings = prev.worldCupStandings;
+        if (completedRace) {
+          const cupCourse = prev.racecourses.find((c) => c.id === completedRace.racecourseId);
+          if (cupCourse) {
+            const cupAwards = computeWorldCupAwardsForRace({
+              race: completedRace,
+              racecourse: cupCourse,
+              results,
+              horses: updatedHorses,
+              shipments: prev.shipments,
+            });
+            nextWorldCupStandings = applyWorldCupPointAwards(
+              prev.worldCupStandings,
+              cupAwards
+            );
+          }
+        }
+
         return {
           ...prev,
           schedule: updatedSchedule,
@@ -1483,6 +2202,13 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           prepStandings: nextPrepStandings,
           customMatchEvents: updatedMatchEvents,
           apprentices: appUpdate.apprentices,
+          protestCases: nextProtestCases,
+          licenseRequests: nextLicenseRequests,
+          worldCupStandings: nextWorldCupStandings,
+          pressSessions:
+            extraPressSessions.length > 0
+              ? [...extraPressSessions, ...prev.pressSessions].slice(0, 40)
+              : prev.pressSessions,
           newsFeed:
             milestoneNews.length > 0
               ? [...milestoneNews, ...nextNewsFeed].slice(0, MAX_NEWS_ITEMS)
@@ -1536,25 +2262,71 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     });
   }, []);
 
-  const saveToSlot = useCallback((slot: SaveSlotId) => {
-    setState((prev) => {
-      const updated = { ...prev, activeSlot: slot, lastSavedAt: new Date().toISOString() };
-      writeSlotToStorage(slot, updated);
-      return updated;
-    });
+  const saveToSlot = useCallback((slot: SaveSlotId): SaveWriteResult => {
+    const snapshot: CommissionerState = {
+      ...latestStateRef.current,
+      schemaVersion: SCHEMA_VERSION,
+      activeSlot: slot,
+      slotId: formatSlotId(slot),
+      lastSavedAt: new Date().toISOString(),
+    };
+    const result = enqueueSlotWrite(slot, snapshot, true);
+    if (!result.ok && result.error) {
+      setStorageError(result.error);
+      return result;
+    }
+    setStorageError(null);
+    suppressedAutoSaveStateRef.current = null;
+    setState(snapshot);
+    return result;
   }, []);
 
   const loadFromSlot = useCallback((slot: SaveSlotId): boolean => {
     const loaded = readSlotFromStorage(slot);
     if (!loaded) return false;
-    setState({ ...loaded, activeSlot: slot });
+    const hydrated: CommissionerState = {
+      ...loaded,
+      activeSlot: slot,
+      slotId: formatSlotId(slot),
+    };
+    suppressedAutoSaveStateRef.current = null;
+    setStorageError(null);
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.setItem(ACTIVE_SLOT_STORAGE_KEY, String(slot));
+      } catch (err) {
+        const quota = isQuotaError(err);
+        setStorageError(
+          quota
+            ? `Unable to update active slot pointer (${formatSlotId(slot)}): storage quota exceeded.`
+            : `Unable to update active slot pointer (${formatSlotId(slot)}).`
+        );
+      }
+    }
+    setState(hydrated);
     return true;
   }, []);
 
   const deleteSlot = useCallback((slot: SaveSlotId) => {
+    cancelQueuedWritesForSlot(slot);
     const storage = getStorage();
     if (!storage) return;
-    storage.removeItem(slotKey(slot));
+    try {
+      const currentPointer = storage.getItem(ACTIVE_SLOT_STORAGE_KEY);
+      storage.removeItem(slotKey(slot));
+      const wasActiveSlot =
+        latestStateRef.current.activeSlot === slot || currentPointer === String(slot);
+      if (wasActiveSlot) {
+        storage.removeItem(ACTIVE_SLOT_STORAGE_KEY);
+        // Prevent auto-save effect from immediately resurrecting the deleted active slot.
+        suppressedAutoSaveStateRef.current = latestStateRef.current;
+      }
+      setStorageError(null);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unable to clear storage key';
+      setStorageError(`Failed to delete ${formatSlotId(slot)}: ${detail}.`);
+    }
   }, []);
 
   const listSaveSlots = useCallback((): SaveSlotSummary[] => {
@@ -1587,7 +2359,13 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
 
   const exportSaveJson = useCallback((): string => {
     return JSON.stringify(
-      { ...state, schemaVersion: SCHEMA_VERSION, lastSavedAt: new Date().toISOString() },
+      {
+        ...state,
+        schemaVersion: SCHEMA_VERSION,
+        activeSlot: state.activeSlot,
+        slotId: formatSlotId(state.activeSlot),
+        lastSavedAt: new Date().toISOString(),
+      },
       null,
       2
     );
@@ -1600,7 +2378,14 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       if (!validated) {
         return { ok: false, error: 'Invalid Turf & Track Commissioner save schema.' };
       }
-      writeSlotToStorage(validated.activeSlot, validated);
+      const writeRes = enqueueSlotWrite(validated.activeSlot, validated, true);
+      if (!writeRes.ok) {
+        const message = writeRes.error ?? 'Failed to persist imported save snapshot.';
+        setStorageError(message);
+        return { ok: false, error: message };
+      }
+      setStorageError(null);
+      suppressedAutoSaveStateRef.current = null;
       setState(validated);
       return { ok: true };
     } catch (err) {
@@ -1611,11 +2396,53 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     }
   }, []);
 
-  const resetNewSeason = useCallback(() => {
-    const fresh = createInitialState(state.activeSlot);
-    writeSlotToStorage(state.activeSlot, fresh);
-    setState(fresh);
-  }, [state.activeSlot]);
+  const resetNewSeason = useCallback(
+    (overrides?: {
+      treasuryUsd?: number;
+      publicTrust?: number;
+      horseWelfareRating?: number;
+      barnRaidIntensity?: number;
+      enabledDisciplines?: Discipline[];
+    }) => {
+      const targetSlot = latestStateRef.current.activeSlot;
+      const base = createInitialState(targetSlot);
+      const fresh: CommissionerState = overrides
+        ? {
+            ...base,
+            treasury:
+              typeof overrides.treasuryUsd === 'number'
+                ? Math.max(0, Math.round(overrides.treasuryUsd))
+                : base.treasury,
+            publicTrust:
+              typeof overrides.publicTrust === 'number'
+                ? clampMetric(overrides.publicTrust)
+                : base.publicTrust,
+            horseWelfareRating:
+              typeof overrides.horseWelfareRating === 'number'
+                ? clampMetric(overrides.horseWelfareRating)
+                : base.horseWelfareRating,
+            barnRaidIntensity:
+              typeof overrides.barnRaidIntensity === 'number'
+                ? Math.max(0, Math.min(5, Math.round(overrides.barnRaidIntensity)))
+                : base.barnRaidIntensity,
+            activeDisciplines:
+              Array.isArray(overrides.enabledDisciplines) &&
+              overrides.enabledDisciplines.length > 0
+                ? [...overrides.enabledDisciplines]
+                : base.activeDisciplines,
+          }
+        : base;
+      const writeRes = enqueueSlotWrite(targetSlot, fresh, true);
+      if (!writeRes.ok && writeRes.error) {
+        setStorageError(writeRes.error);
+      } else {
+        setStorageError(null);
+      }
+      suppressedAutoSaveStateRef.current = null;
+      setState(fresh);
+    },
+    []
+  );
 
   const dispatchInternationalShipment = useCallback(
     (horseId: string, targetRaceId: string, protocolTier: ShipmentProtocolTier) => {
@@ -2295,6 +3122,29 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       aftercarePlacements: audited.aftercarePlacements,
       aftercareEndowment: audited.aftercareEndowment,
       rivalBenchmarks: audited.rivalBenchmarks,
+      protestCases: audited.protestCases,
+      precedentLog: audited.precedentLog,
+      weatherFronts: audited.weatherFronts,
+      surfaceSwitches: audited.surfaceSwitches,
+      reciprocityTreaties: audited.reciprocityTreaties,
+      licenseRequests: audited.licenseRequests,
+      exoticPools: audited.exoticPools,
+      carryoverHistory: audited.carryoverHistory,
+      venueHospitality: audited.venueHospitality,
+      marqueeSponsors: audited.marqueeSponsors,
+      bioPassports: audited.bioPassports,
+      dopingSamples: audited.dopingSamples,
+      barnRaidIntensity: audited.barnRaidIntensity,
+      laborGuilds: audited.laborGuilds,
+      fixedOddsOperators: audited.fixedOddsOperators,
+      toteBookieSnapshots: audited.toteBookieSnapshots,
+      summitResolutions: audited.summitResolutions,
+      pressSessions: audited.pressSessions,
+      boardConfidenceOffset: audited.boardConfidenceOffset,
+      worldCupStandings: audited.worldCupStandings,
+      namingAssets: audited.namingAssets,
+      namingBids: audited.namingBids,
+      executiveHistory: audited.executiveHistory,
       lastDiagnostics: audited.diagnostics,
       lastSavedAt: new Date().toISOString(),
     }));
@@ -2858,6 +3708,11 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       priorReportCard: state.seasonReports.find((r) => r.seasonYear < state.seasonYear) ?? null,
       aftercarePlacements: state.aftercarePlacements,
       sanctuaries: state.sanctuaries,
+      reciprocityTreaties: state.reciprocityTreaties,
+      licenseRequests: state.licenseRequests,
+      fixedOddsOperators: state.fixedOddsOperators,
+      summitResolutions: state.summitResolutions,
+      pressBoardConfidenceDelta: state.boardConfidenceOffset,
     });
     setState((prev) => ({
       ...prev,
@@ -2881,6 +3736,852 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     }));
     return card;
   }, [state]);
+
+  const recordProtestCase = useCallback((protestCase: ProtestHearingCase) => {
+    setState((prev) => {
+      if (prev.protestCases.some((p) => p.id === protestCase.id)) return prev;
+      return {
+        ...prev,
+        protestCases: [protestCase, ...prev.protestCases].slice(0, 40),
+        newsFeed: [
+          {
+            id: `news_prot_open_${protestCase.id}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'STEWARDS',
+            headline: `Film Room Protest Opened (${protestCase.category.replace(/_/g, ' ')})`,
+            body: `Head-on replay queued with ${protestCase.frames.length} frames for Stewards' ruling.`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const ruleOnProtestHearing = useCallback(
+    (caseId: string, ruling: Exclude<ProtestRuling, 'OPEN'>) => {
+      setState((prev) => {
+        const target = prev.protestCases.find((p) => p.id === caseId);
+        if (!target || target.ruling !== 'OPEN') return prev;
+        const resolved = resolveProtestHearing({
+          protestCase: target,
+          ruling,
+          precedentLog: prev.precedentLog,
+          seasonYear: prev.seasonYear,
+        });
+        const reversedPress =
+          resolved.consistencyFlag === 'REVERSES_PRECEDENT'
+            ? createPressConferenceSession({
+                id: `press_prev_${caseId}_${Date.now()}`,
+                seasonYear: prev.seasonYear,
+                week: prev.currentWeek,
+                topic: 'WEATHER_OR_SCRATCH',
+                headline: `Stewards Reverse Prior Precedent on ${target.category.replace(/_/g, ' ')}`,
+                outletName: 'Stewards Stand Digest',
+                reporterName: 'Arthur Pendelton',
+                promptQuestion: `Horsemen are pointing out that your ruling (${PROTEST_RULING_LABELS[ruling]}) breaks earlier precedent for similar incidents. Is consistency slipping inside the film room?`,
+              })
+            : null;
+        return {
+          ...prev,
+          treasury: prev.treasury + resolved.fineUsd,
+          publicTrust: clampMetric(prev.publicTrust + resolved.trustDelta),
+          protestCases: prev.protestCases.map((p) =>
+            p.id === caseId ? resolved.updatedCase : p
+          ),
+          precedentLog: resolved.updatedPrecedentLog,
+          pressSessions: reversedPress
+            ? [reversedPress, ...prev.pressSessions].slice(0, 40)
+            : prev.pressSessions,
+          newsFeed: [
+            {
+              id: `news_prot_rule_${caseId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: 'STEWARDS',
+              headline: `Film Room Ruling: ${PROTEST_RULING_LABELS[ruling]}${resolved.consistencyFlag === 'REVERSES_PRECEDENT' ? ' (Reverses Precedent)' : ''}`,
+              body: resolved.summaryNote,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
+
+  const issueSurfaceSwitch = useCallback(
+    (raceId: string, targetSurface: SurfaceType, reason?: string) => {
+      setState((prev) => {
+        const race = prev.schedule.find((r) => r.id === raceId);
+        if (!race) return prev;
+        const course = prev.racecourses.find((c) => c.id === race.racecourseId);
+        if (!course) return prev;
+        const order = createSurfaceSwitchOrder({
+          race,
+          course,
+          horses: prev.horses,
+          targetSurface,
+          reason:
+            reason?.trim() ||
+            `Rain-softened turf (${course.telemetry.penetrometerReading.toFixed(1)} reading) forced Off-the-Turf relocation.`,
+        });
+        return {
+          ...prev,
+          racecourses: prev.racecourses.map((c) =>
+            c.id === course.id ? { ...c, surface: targetSurface } : c
+          ),
+          surfaceSwitches: [order, ...prev.surfaceSwitches].slice(0, 40),
+          publicTrust: clampMetric(prev.publicTrust + 1),
+          horseWelfareRating: clampMetric(prev.horseWelfareRating + 2),
+          newsFeed: [
+            {
+              id: `news_sw_${order.id}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: 'RACING',
+              headline: `Off-the-Turf Switch: ${race.name} → ${targetSurface}`,
+              body: `${order.scratchedTurfSpecialistsCount} turf specialist(s) scratched; est. handle retention ${order.handleRetentionPct}%.`,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
+
+  const postponeRaceOneWeek = useCallback((raceId: string) => {
+    setState((prev) => {
+      const race = prev.schedule.find((r) => r.id === raceId);
+      if (!race || race.week >= 48) return prev;
+      const nextRaceWeek = Math.min(48, race.week + 1);
+      return {
+        ...prev,
+        schedule: prev.schedule.map((r) =>
+          r.id === raceId ? { ...r, week: nextRaceWeek } : r
+        ),
+        horseWelfareRating: clampMetric(prev.horseWelfareRating + 1),
+        newsFeed: [
+          {
+            id: `news_postpone_${raceId}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'RACING',
+            headline: `Card Postponed: ${race.name} → Week ${nextRaceWeek}`,
+            body: `Stewards delayed fixture by 1 week due to severe weather front safety review.`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const toggleTreatySetting = useCallback(
+    (treatyId: string, field: 'mutualBanEnforcement' | 'stewardExchangeActive') => {
+      setState((prev) => ({
+        ...prev,
+        reciprocityTreaties: prev.reciprocityTreaties.map((t) => {
+          if (t.id !== treatyId) return t;
+          const nextVal = !t[field];
+          const nextMutual = field === 'mutualBanEnforcement' ? nextVal : t.mutualBanEnforcement;
+          const nextExchange =
+            field === 'stewardExchangeActive' ? nextVal : t.stewardExchangeActive;
+          const status =
+            nextMutual && nextExchange
+              ? 'FULL_RECIPROCITY'
+              : nextMutual || nextExchange
+                ? 'PROVISIONAL'
+                : 'SUSPENDED';
+          return { ...t, [field]: nextVal, status };
+        }),
+        lastSavedAt: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
+  const decideLicenseRequest = useCallback(
+    (
+      requestId: string,
+      action: 'APPROVE' | 'ENFORCE_BAN' | 'TEMPORARY_STAY' | 'SUSPEND_TREATY'
+    ) => {
+      setState((prev) => {
+        const target = prev.licenseRequests.find((r) => r.id === requestId);
+        if (!target || target.status !== 'PENDING') return prev;
+        const outcome = ruleOnLicenseRequest({
+          request: target,
+          treaties: prev.reciprocityTreaties,
+          action,
+        });
+        return {
+          ...prev,
+          treasury: prev.treasury + outcome.feeCollectedUsd,
+          publicTrust: clampMetric(prev.publicTrust + outcome.trustDelta),
+          reciprocityTreaties: outcome.updatedTreaties,
+          licenseRequests: prev.licenseRequests.map((r) =>
+            r.id === requestId ? outcome.updatedRequest : r
+          ),
+          newsFeed: [
+            {
+              id: `news_lic_${requestId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: 'STEWARDS',
+              headline: outcome.headline,
+              body: outcome.note,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
+
+  const updateExoticPoolConfig = useCallback(
+    (
+      poolType: ExoticPoolType,
+      patch: Partial<
+        Pick<
+          ExoticPoolConfig,
+          'takeoutRate' | 'baseBetUsd' | 'jackpotSharePct' | 'mandatoryPayoutWeek'
+        >
+      >
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        exoticPools: prev.exoticPools.map((p) => {
+          if (p.poolType !== poolType) return p;
+          return {
+            ...p,
+            takeoutRate:
+              typeof patch.takeoutRate === 'number'
+                ? Math.round(Math.max(0.12, Math.min(0.28, patch.takeoutRate)) * 1000) / 1000
+                : p.takeoutRate,
+            baseBetUsd:
+              typeof patch.baseBetUsd === 'number'
+                ? Math.max(0.1, Math.min(5, patch.baseBetUsd))
+                : p.baseBetUsd,
+            jackpotSharePct:
+              typeof patch.jackpotSharePct === 'number'
+                ? Math.round(Math.max(0, Math.min(0.4, patch.jackpotSharePct)) * 1000) / 1000
+                : p.jackpotSharePct,
+            mandatoryPayoutWeek:
+              patch.mandatoryPayoutWeek === undefined
+                ? p.mandatoryPayoutWeek
+                : patch.mandatoryPayoutWeek === null
+                  ? null
+                  : Math.max(1, Math.min(48, Math.round(patch.mandatoryPayoutWeek))),
+          };
+        }),
+        newsFeed: [
+          {
+            id: `news_pool_${poolType}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'ECONOMY',
+            headline: `Exotic Pool Updated: ${EXOTIC_POOL_LABELS[poolType]}`,
+            body: 'Adjusted takeout/denomination or mandatory payout schedule across simulcast pools.',
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
+  const updateVenueTicketPrice = useCallback(
+    (racecourseId: string, tier: HospitalityTier, priceUsd: number) => {
+      const clampedPrice = Math.max(10, Math.min(4_500, Math.round(priceUsd)));
+      setState((prev) => ({
+        ...prev,
+        venueHospitality: prev.venueHospitality.map((p) =>
+          p.racecourseId === racecourseId
+            ? {
+                ...p,
+                avgTicketPriceUsd: { ...p.avgTicketPriceUsd, [tier]: clampedPrice },
+              }
+            : p
+        ),
+        lastSavedAt: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
+  const upgradeVenueHospitality = useCallback(
+    (racecourseId: string): { ok: boolean; error?: string } => {
+      const target = state.venueHospitality.find((p) => p.racecourseId === racecourseId);
+      if (!target) return { ok: false, error: 'Venue hospitality profile not found.' };
+      if (target.hospitalityUpgradeLevel >= 5) {
+        return { ok: false, error: 'Venue is already at maximum hospitality level (5/5).' };
+      }
+      const { updated, upgradeCostUsd } = upgradeVenueHospitalityProfile(target);
+      if (state.treasury < upgradeCostUsd) {
+        return {
+          ok: false,
+          error: `Insufficient treasury funds (${formatUsd(upgradeCostUsd)} required).`,
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        treasury: prev.treasury - upgradeCostUsd,
+        venueHospitality: prev.venueHospitality.map((p) =>
+          p.racecourseId === racecourseId ? updated : p
+        ),
+        newsFeed: [
+          {
+            id: `news_hosp_up_${racecourseId}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'ECONOMY',
+            headline: `Hospitality Suites Upgraded (Level ${updated.hospitalityUpgradeLevel}/5)`,
+            body: `Invested ${formatUsd(upgradeCostUsd)} to expand covered Turf Club & Private Suite capacity.`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      }));
+      return { ok: true };
+    },
+    [state.treasury, state.venueHospitality]
+  );
+
+  const setBarnRaidIntensity = useCallback((level: number) => {
+    const safe = Math.max(0, Math.min(5, Math.round(level)));
+    setState((prev) => ({
+      ...prev,
+      barnRaidIntensity: safe,
+      lastSavedAt: new Date().toISOString(),
+    }));
+  }, []);
+
+  const dispatchTargetedSample = useCallback(
+    (horseId: string, collectionType: SampleCollectionType) => {
+      setState((prev) => {
+        const horse = prev.horses.find((h) => h.id === horseId);
+        const passport = prev.bioPassports.find((p) => p.horseId === horseId);
+        if (!horse || !passport) return prev;
+        const { sample, updatedPassport, costUsd } = collectAntiDopingSample({
+          horse,
+          passport,
+          collectionType,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          seq: prev.dopingSamples.length + 1,
+        });
+        return {
+          ...prev,
+          treasury: prev.treasury - costUsd,
+          bioPassports: prev.bioPassports.map((p) =>
+            p.horseId === horseId ? updatedPassport : p
+          ),
+          dopingSamples: [sample, ...prev.dopingSamples].slice(0, 80),
+          newsFeed: [
+            {
+              id: `news_smp_${sample.id}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: sample.aSampleResult === 'ADVERSE_ANALYTICAL' ? 'STEWARDS' : 'WELFARE',
+              headline: `Anti-Doping Sample: ${horse.name} (${sample.aSampleResult.replace(/_/g, ' ')})`,
+              body: `Chain ${sample.chainOfCustodyCode} logged (${formatUsd(costUsd)} lab fee)${sample.provisionalSuspensionActive ? ' — provisional hold imposed.' : '.'}`,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
+
+  const orderSplitBSample = useCallback((sampleId: string) => {
+    setState((prev) => {
+      const target = prev.dopingSamples.find((s) => s.id === sampleId);
+      if (!target || target.aSampleResult !== 'ADVERSE_ANALYTICAL') return prev;
+      if (
+        target.bSampleStatus === 'CONFIRMED_POSITIVE' ||
+        target.bSampleStatus === 'CLEARED_NEGATIVE'
+      ) {
+        return prev;
+      }
+      const passport = prev.bioPassports.find((p) => p.horseId === target.horseId);
+      if (!passport) return prev;
+      const result = analyzeSplitBSample({
+        sample: target,
+        passport,
+        schedule: prev.schedule,
+        seasonYear: prev.seasonYear,
+        currentWeek: prev.currentWeek,
+      });
+      const dopingPress =
+        result.updatedSample.bSampleStatus === 'CONFIRMED_POSITIVE'
+          ? createPressConferenceSession({
+              id: `press_dop_${sampleId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              topic: 'ANTI_DOPING_OR_INTEGRITY',
+              headline: `Confirmed Split-B Positive (${result.updatedSample.detectedSubstanceClass ?? 'Prohibited Agent'})`,
+              outletName: 'Global Integrity Journal',
+              reporterName: 'Nadia Benali',
+              promptQuestion: `With sample ${result.updatedSample.chainOfCustodyCode} returning confirmed positive, critics are questioning whether lab sweeps caught this soon enough. What is your message to the public and owners?`,
+            })
+          : null;
+      return {
+        ...prev,
+        treasury: prev.treasury + result.fineUsd,
+        publicTrust: clampMetric(prev.publicTrust + result.trustDelta),
+        dopingSamples: prev.dopingSamples.map((s) =>
+          s.id === sampleId ? result.updatedSample : s
+        ),
+        bioPassports: prev.bioPassports.map((p) =>
+          p.horseId === target.horseId ? result.updatedPassport : p
+        ),
+        integrityCases: result.spawnedIntegrityCase
+          ? [result.spawnedIntegrityCase, ...prev.integrityCases].slice(0, 40)
+          : prev.integrityCases,
+        pressSessions: dopingPress
+          ? [dopingPress, ...prev.pressSessions].slice(0, 40)
+          : prev.pressSessions,
+        newsFeed: [
+          {
+            id: `news_bsmp_${sampleId}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'STEWARDS',
+            headline: result.headline,
+            body: result.body,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const performGuildBargaining = useCallback(
+    (
+      guildId: string,
+      action: 'RENOVATE_DORMITORY' | 'RATIFY_WAGE_HEALTH' | 'COOLING_OFF_MEDIATION'
+    ): { ok: boolean; error?: string } => {
+      const target = state.laborGuilds.find((g) => g.id === guildId);
+      if (!target) return { ok: false, error: 'Labor guild unit not found.' };
+      const outcome = applyGuildBargainingAction({
+        guild: target,
+        action,
+        seasonYear: state.seasonYear,
+      });
+      if (state.treasury < outcome.costUsd) {
+        return {
+          ok: false,
+          error: `Insufficient treasury funds (${formatUsd(outcome.costUsd)} required).`,
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        treasury: prev.treasury - outcome.costUsd,
+        publicTrust: clampMetric(prev.publicTrust + outcome.trustDelta),
+        horseWelfareRating: clampMetric(prev.horseWelfareRating + outcome.welfareDelta),
+        laborGuilds: prev.laborGuilds.map((g) => (g.id === guildId ? outcome.updatedGuild : g)),
+        newsFeed: [
+          {
+            id: `news_gld_${guildId}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'WELFARE',
+            headline: outcome.headline,
+            body: `${outcome.body} (${formatUsd(outcome.costUsd)} funded).`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      }));
+      return { ok: true };
+    },
+    [state.laborGuilds, state.seasonYear, state.treasury]
+  );
+
+  const updateFixedOddsOperator = useCallback(
+    (
+      operatorId: string,
+      patch: Partial<
+        Pick<
+          FixedOddsOperator,
+          'sourceMarketFeePct' | 'minimumBetLiabilityUsd' | 'integrityFeedSubscribed' | 'licenseStatus'
+        >
+      >
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        fixedOddsOperators: prev.fixedOddsOperators.map((op) => {
+          if (op.id !== operatorId) return op;
+          const nextFeed =
+            patch.integrityFeedSubscribed === undefined
+              ? op.integrityFeedSubscribed
+              : patch.integrityFeedSubscribed;
+          const nextStatus =
+            patch.licenseStatus !== undefined
+              ? patch.licenseStatus
+              : !nextFeed && op.licenseStatus === 'ACTIVE'
+                ? 'PROBATION'
+                : op.licenseStatus;
+          return {
+            ...op,
+            sourceMarketFeePct:
+              typeof patch.sourceMarketFeePct === 'number'
+                ? Math.round(Math.max(0.04, Math.min(0.15, patch.sourceMarketFeePct)) * 1000) / 1000
+                : op.sourceMarketFeePct,
+            minimumBetLiabilityUsd:
+              typeof patch.minimumBetLiabilityUsd === 'number'
+                ? Math.max(50, Math.min(5_000, Math.round(patch.minimumBetLiabilityUsd)))
+                : op.minimumBetLiabilityUsd,
+            integrityFeedSubscribed: nextFeed,
+            licenseStatus: nextStatus,
+          };
+        }),
+        lastSavedAt: new Date().toISOString(),
+      }));
+    },
+    []
+  );
+
+  const conveneAnnualSummit = useCallback(() => {
+    setState((prev) => {
+      const existingThisYear = prev.summitResolutions.some(
+        (r) => r.seasonYear === prev.seasonYear
+      );
+      if (existingThisYear) return prev;
+      const slate = conveneAnnualSummitResolutions({
+        seasonYear: prev.seasonYear,
+        schedule: prev.schedule,
+        racecourses: prev.racecourses,
+        treaties: prev.reciprocityTreaties,
+      });
+      return {
+        ...prev,
+        summitResolutions: [...slate, ...prev.summitResolutions].slice(0, 24),
+        newsFeed: [
+          {
+            id: `news_sum_conv_${prev.seasonYear}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'HERITAGE',
+            headline: `Season ${prev.seasonYear} Global Stewards' Summit Convened`,
+            body: `Four rulebook harmonization resolutions placed on the floor for 5-region weighted voting.`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const lobbySummitBloc = useCallback(
+    (
+      resolutionId: string,
+      region: TravelRegion,
+      mode: 'EXEMPTION' | 'SUBSIDY'
+    ): { ok: boolean; error?: string } => {
+      const target = state.summitResolutions.find((r) => r.id === resolutionId);
+      if (!target || (target.status !== 'DRAFT' && target.status !== 'ON_FLOOR')) {
+        return { ok: false, error: 'Resolution is no longer open for floor lobbying.' };
+      }
+      const outcome =
+        mode === 'EXEMPTION'
+          ? grantRegionalExemption(target, region)
+          : commitSummitSubsidy(target, region);
+      if (state.treasury < outcome.costUsd) {
+        return { ok: false, error: `Insufficient treasury funds (${outcome.costUsd.toLocaleString()} required).` };
+      }
+      setState((prev) => ({
+        ...prev,
+        treasury: prev.treasury - outcome.costUsd,
+        publicTrust: clampMetric(prev.publicTrust + outcome.trustDelta),
+        summitResolutions: prev.summitResolutions.map((r) =>
+          r.id === resolutionId ? outcome.updatedResolution : r
+        ),
+        newsFeed: [
+          {
+            id: `news_sum_lob_${resolutionId}_${region}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'HERITAGE',
+            headline: outcome.headline,
+            body: outcome.body,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      }));
+      return { ok: true };
+    },
+    [state.summitResolutions, state.treasury]
+  );
+
+  const callSummitVote = useCallback(
+    (resolutionId: string): { ok: boolean; ratified: boolean; error?: string } => {
+      const target = state.summitResolutions.find((r) => r.id === resolutionId);
+      if (!target || (target.status !== 'DRAFT' && target.status !== 'ON_FLOOR')) {
+        return { ok: false, ratified: false, error: 'Vote has already been finalized.' };
+      }
+      const outcome = callSummitFloorVote(target);
+      const isContested =
+        !outcome.ratified || outcome.supportPct < target.supermajorityRequiredPct + 12;
+
+      setState((prev) => {
+        let nextPolicies = prev.rulebookPolicies;
+        if (outcome.ratified) {
+          const matching = prev.rulebookPolicies.find(
+            (p) => p.category === outcome.policyCategory
+          );
+          if (matching) {
+            nextPolicies = amendRulebookPolicy({
+              policies: prev.rulebookPolicies,
+              policyId: matching.id,
+              strictness: target.targetStrictness,
+              seasonYear: prev.seasonYear,
+            }).policies;
+          }
+        }
+        const contestedPress = isContested
+          ? createPressConferenceSession({
+              id: `press_sum_${resolutionId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              topic: 'SUMMIT_POLICY',
+              headline: `Contested Summit Vote (${outcome.supportPct}%): ${RESOLUTION_CATEGORY_LABELS[target.category]}`,
+              outletName: 'International Turf Chronicle',
+              reporterName: 'Claire Haverford',
+              promptQuestion: outcome.ratified
+                ? `The resolution narrowly passed at ${outcome.supportPct}% despite vocal opposition from dissenting blocs. Can you enforce ${outcome.policyCategory} harmonization across reluctant jurisdictions?`
+                : `Your summit bill fell short at ${outcome.supportPct}% against a ${target.supermajorityRequiredPct}% threshold. Does this stall global reform for the remainder of the season?`,
+            })
+          : null;
+        return {
+          ...prev,
+          publicTrust: clampMetric(prev.publicTrust + outcome.trustDelta),
+          horseWelfareRating: clampMetric(prev.horseWelfareRating + outcome.welfareDelta),
+          rulebookPolicies: nextPolicies,
+          summitResolutions: prev.summitResolutions.map((r) =>
+            r.id === resolutionId ? outcome.updatedResolution : r
+          ),
+          pressSessions: contestedPress
+            ? [contestedPress, ...prev.pressSessions].slice(0, 40)
+            : prev.pressSessions,
+          newsFeed: [
+            {
+              id: `news_sum_vote_${resolutionId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: outcome.ratified ? 'HERITAGE' : 'STEWARDS',
+              headline: outcome.headline,
+              body: outcome.body,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+      return { ok: true, ratified: outcome.ratified };
+    },
+    [state.summitResolutions]
+  );
+
+  const answerPressQuestion = useCallback((sessionId: string, optionId: string) => {
+    setState((prev) => {
+      const session = prev.pressSessions.find((s) => s.id === sessionId);
+      if (!session || session.status === 'ANSWERED') return prev;
+      const option = session.options.find((o) => o.id === optionId);
+      if (!option) return prev;
+      const nextOffset = Math.max(
+        -25,
+        Math.min(25, prev.boardConfidenceOffset + option.boardConfidenceDelta)
+      );
+      const nextReports = prev.seasonReports.map((card, idx) => {
+        if (idx !== 0) return card;
+        const nextConf = clampMetric(card.boardConfidence + option.boardConfidenceDelta);
+        return {
+          ...card,
+          boardConfidence: nextConf,
+          tenureStatus:
+            nextConf >= 62
+              ? ('RETAINED' as const)
+              : nextConf >= 42
+                ? ('ON_PROBATION' as const)
+                : ('DISMISSED' as const),
+        };
+      });
+      return {
+        ...prev,
+        publicTrust: clampMetric(prev.publicTrust + option.publicTrustDelta),
+        horseWelfareRating: clampMetric(prev.horseWelfareRating + option.horseWelfareDelta),
+        syndicates: prev.syndicates.map((syn) => ({
+          ...syn,
+          satisfaction: clampMetric(syn.satisfaction + option.syndicateSatisfactionDelta),
+        })),
+        boardConfidenceOffset: nextOffset,
+        seasonReports: nextReports,
+        pressSessions: prev.pressSessions.map((s) =>
+          s.id === sessionId
+            ? { ...s, chosenOptionId: option.id, status: 'ANSWERED' as const }
+            : s
+        ),
+        newsFeed: [
+          {
+            id: `news_press_${sessionId}_${Date.now()}`,
+            seasonYear: prev.seasonYear,
+            week: prev.currentWeek,
+            category: 'HERITAGE',
+            headline: `Press Briefing (${session.outletName}): ${session.headline}`,
+            body: `"${option.quotePreview}" — Trust ${option.publicTrustDelta >= 0 ? '+' : ''}${option.publicTrustDelta}, Welfare ${option.horseWelfareDelta >= 0 ? '+' : ''}${option.horseWelfareDelta}, Board ${option.boardConfidenceDelta >= 0 ? '+' : ''}${option.boardConfidenceDelta}.`,
+            timestamp: new Date().toISOString(),
+          },
+          ...prev.newsFeed,
+        ].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const simulateWorldCupFinale = useCallback(() => {
+    const finale = runWorldCupFinaleWeekend({
+      seasonYear: state.seasonYear,
+      standings: state.worldCupStandings,
+      activeDisciplines: state.activeDisciplines,
+      horses: state.horses,
+      racecourses: state.racecourses,
+      shipments: state.shipments,
+    });
+    setState((prev) => ({
+      ...prev,
+      treasury: prev.treasury + finale.championBonusUsd,
+      worldCupStandings: finale.updatedStandings,
+      newsFeed: [
+        {
+          id: `news_wc_finale_${prev.seasonYear}_${Date.now()}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'RACING',
+          headline: `World Cup Crowned: ${WORLD_CUP_REGION_LABELS[finale.champion.region]} (${finale.champion.totalPoints} pts)`,
+          body: `Champion bonus +$${(finale.championBonusUsd / 1_000_000).toFixed(2)}M credited · ${finale.awayWinsCount} away-win bonus(es) earned across ${state.activeDisciplines.length} disciplines.`,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.newsFeed,
+      ].slice(0, MAX_NEWS_ITEMS),
+      lastSavedAt: new Date().toISOString(),
+    }));
+    return {
+      championRegion: finale.champion.region,
+      bonusUsd: finale.championBonusUsd,
+      awayWinsCount: finale.awayWinsCount,
+      summaryLines: finale.summaryLines,
+    };
+  }, [
+    state.seasonYear,
+    state.worldCupStandings,
+    state.activeDisciplines,
+    state.horses,
+    state.racecourses,
+    state.shipments,
+  ]);
+
+  const awardNamingRightsBid = useCallback(
+    (bidId: string): { ok: boolean; error?: string } => {
+      const bid = state.namingBids.find((b) => b.id === bidId);
+      if (!bid || bid.status !== 'OPEN') {
+        return { ok: false, error: 'Selected bid is no longer open.' };
+      }
+      const asset = state.namingAssets.find((a) => a.id === bid.assetId);
+      if (!asset) {
+        return { ok: false, error: 'Target naming-rights asset not found.' };
+      }
+      const outcome = evaluateNamingBidAward({ asset, bid });
+      setState((prev) => {
+        const nextOffset = Math.max(
+          -25,
+          Math.min(25, prev.boardConfidenceOffset + outcome.boardConfidenceDelta)
+        );
+        const nextReports = prev.seasonReports.map((card, idx) => {
+          if (idx !== 0) return card;
+          const nextConf = clampMetric(card.boardConfidence + outcome.boardConfidenceDelta);
+          return {
+            ...card,
+            boardConfidence: nextConf,
+            tenureStatus:
+              nextConf >= 62
+                ? ('RETAINED' as const)
+                : nextConf >= 42
+                  ? ('ON_PROBATION' as const)
+                  : ('DISMISSED' as const),
+          };
+        });
+        return {
+          ...prev,
+          publicTrust: clampMetric(prev.publicTrust + outcome.trustDelta),
+          boardConfidenceOffset: nextOffset,
+          seasonReports: nextReports,
+          namingAssets: prev.namingAssets.map((a) =>
+            a.id === asset.id ? outcome.updatedAsset : a
+          ),
+          namingBids: prev.namingBids.map((b) => {
+            if (b.assetId !== asset.id) return b;
+            return b.id === bid.id
+              ? { ...b, status: 'AWARDED' as const }
+              : b.status === 'OPEN'
+                ? { ...b, status: 'REJECTED' as const }
+                : b;
+          }),
+          newsFeed: [
+            {
+              id: `news_name_awd_${bid.id}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: 'ECONOMY',
+              headline: outcome.headline,
+              body: outcome.body,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.newsFeed,
+          ].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: new Date().toISOString(),
+        };
+      });
+      return { ok: true };
+    },
+    [state.namingBids, state.namingAssets]
+  );
+
+  const rejectNamingRightsBid = useCallback((bidId: string) => {
+    setState((prev) => ({
+      ...prev,
+      namingBids: prev.namingBids.map((b) =>
+        b.id === bidId && b.status === 'OPEN'
+          ? { ...b, status: 'REJECTED' as const }
+          : b
+      ),
+      lastSavedAt: new Date().toISOString(),
+    }));
+  }, []);
 
   const value = useMemo<CommissionerContextValue>(
     () => ({
@@ -2930,6 +4631,29 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       contributeToEndowmentPrincipal,
       fundRetireePlacement,
       upgradeSanctuary,
+      recordProtestCase,
+      ruleOnProtestHearing,
+      issueSurfaceSwitch,
+      postponeRaceOneWeek,
+      toggleTreatySetting,
+      decideLicenseRequest,
+      updateExoticPoolConfig,
+      updateVenueTicketPrice,
+      upgradeVenueHospitality,
+      setBarnRaidIntensity,
+      dispatchTargetedSample,
+      orderSplitBSample,
+      performGuildBargaining,
+      updateFixedOddsOperator,
+      conveneAnnualSummit,
+      lobbySummitBloc,
+      callSummitVote,
+      answerPressQuestion,
+      simulateWorldCupFinale,
+      awardNamingRightsBid,
+      rejectNamingRightsBid,
+      storageError,
+      clearStorageError,
       saveToSlot,
       loadFromSlot,
       deleteSlot,
@@ -2985,6 +4709,29 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       contributeToEndowmentPrincipal,
       fundRetireePlacement,
       upgradeSanctuary,
+      recordProtestCase,
+      ruleOnProtestHearing,
+      issueSurfaceSwitch,
+      postponeRaceOneWeek,
+      toggleTreatySetting,
+      decideLicenseRequest,
+      updateExoticPoolConfig,
+      updateVenueTicketPrice,
+      upgradeVenueHospitality,
+      setBarnRaidIntensity,
+      dispatchTargetedSample,
+      orderSplitBSample,
+      performGuildBargaining,
+      updateFixedOddsOperator,
+      conveneAnnualSummit,
+      lobbySummitBloc,
+      callSummitVote,
+      answerPressQuestion,
+      simulateWorldCupFinale,
+      awardNamingRightsBid,
+      rejectNamingRightsBid,
+      storageError,
+      clearStorageError,
       saveToSlot,
       loadFromSlot,
       deleteSlot,

@@ -10,6 +10,13 @@ import {
   computeApprenticeBugAllowanceForRace,
   getCourseCapitalModifiers,
 } from './academyCapitalEngine';
+import { buildProtestHearingCase } from './filmRoomWeatherEngine';
+import { isHorseProvisionallySuspended } from './hospitalityAntiDopingEngine';
+import { getRegionLaborDisruptionModifiers } from './laborFixedOddsEngine';
+import { computeWorldCupAwardsForRace } from './worldCupNamingEngine';
+import type { AntiDopingSample } from '../types/hospitalityAndAntiDoping';
+import type { LaborGuildState } from '../types/laborAndFixedOdds';
+import type { WorldCupPointAward } from '../types/worldCupAndNaming';
 import { evaluateLatePoolOddsDrift } from './integrityMediaEngine';
 import { computePrepPointsForRace } from './prepRetainerEngine';
 import { checkAndUpdateTrackRecord, formatRecordTime } from './renewalsRecordsEngine';
@@ -17,9 +24,14 @@ import type {
   ApprenticeProfile,
   TrackCapitalProject,
 } from '../types/academyAndCapital';
-import type { VetInspectionRecord } from '../types/expansion';
+import type { QuarantineShipment, VetInspectionRecord } from '../types/expansion';
+import type {
+  PrecedentRulingEntry,
+  ProtestHearingCase,
+} from '../types/filmRoomAndWeather';
 import type { OddsDriftAlert, WageringCapRule } from '../types/integrityAndMedia';
 import type { PrepAwardSummary, PrepTrailSeries } from '../types/prepAndRetainers';
+import type { CrossBorderLicenseRequest } from '../types/reciprocityAndExotics';
 import type {
   TrackRecordCheckResult,
   TrackRecordEntry,
@@ -169,6 +181,16 @@ export interface SimulateRaceInput {
   apprentices?: ApprenticeProfile[];
   /** Optional completed racecourse capital upgrades lowering injury risk. */
   capitalProjects?: TrackCapitalProject[];
+  /** Optional precedent rulings used when building Stewards' Film Room hearings. */
+  precedentLog?: PrecedentRulingEntry[];
+  /** Optional cross-border license requests checked for reciprocity compliance. */
+  licenseRequests?: CrossBorderLicenseRequest[];
+  /** Optional anti-doping samples enforcing provisional eligibility holds. */
+  dopingSamples?: AntiDopingSample[];
+  /** Optional regional backstretch labor guilds impacting gate-break variance & turnaround. */
+  laborGuilds?: LaborGuildState[];
+  /** Optional travel/quarantine shipments used to award cleared away-win World Cup bonuses. */
+  shipments?: QuarantineShipment[];
 }
 
 export interface RaceSimulationOutput {
@@ -194,6 +216,8 @@ export interface RaceSimulationOutput {
   oddsDriftAlerts: OddsDriftAlert[];
   inquiryTriggered: boolean;
   stewardsInquiry: Omit<StewardsInquiryRecord, 'id'> | null;
+  protestCase: ProtestHearingCase | null;
+  worldCupAwards: WorldCupPointAward[];
   events: RaceSimulationEvent[];
 }
 
@@ -530,7 +554,12 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
   const mlEntries = morningLineAssessments.map((a) => a.entry);
   const mlByHorseId = new Map(mlEntries.map((e) => [e.horseId, e]));
 
-  const runners: ActiveRunnerState[] = mlEntries
+  const dopingSuspendedIds = new Set(
+    mlEntries
+      .filter((e) => isHorseProvisionallySuspended(e.horseId, input.dopingSamples))
+      .map((e) => e.horseId)
+  );
+  const preFilteredRunners: ActiveRunnerState[] = mlEntries
     .map((entry): ActiveRunnerState | null => {
       const horse = horsesById.get(entry.horseId);
       const actor = humansById.get(entry.jockeyOrDriverId);
@@ -553,6 +582,14 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
       };
     })
     .filter((r): r is ActiveRunnerState => r !== null);
+  const eligibleRunners = preFilteredRunners.filter((r) => !dopingSuspendedIds.has(r.horse.id));
+  const runners: ActiveRunnerState[] =
+    eligibleRunners.length >= 2 ? eligibleRunners : preFilteredRunners;
+
+  const laborMods = getRegionLaborDisruptionModifiers(
+    racecourse.homeRegion,
+    input.laborGuilds
+  );
 
   // Underfunded maintenance elevates surface hazard & soundness wear.
   const maintenanceRatio = racecourse.maintenanceBudget / MAINTENANCE_BASELINE_USD;
@@ -721,11 +758,12 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
       }
 
       // Quarter horse gate-break reaction check on the opening tick.
-      if (isOpeningStep && discipline === 'QUARTER_HORSE') {
+      if (isOpeningStep && (discipline === 'QUARTER_HORSE' || laborMods.gateVarianceMultiplier > 1)) {
         const reactionRoll = rng();
         const accelFactor = effectiveAcceleration / 100;
+        const slowCut = clamp(0.82 - (laborMods.gateVarianceMultiplier - 1) * 0.14, 0.58, 0.82);
         const fastThreshold = 0.25 + accelFactor * 0.35;
-        if (reactionRoll < fastThreshold) {
+        if (discipline === 'QUARTER_HORSE' && reactionRoll < fastThreshold) {
           speedFactor += 0.055;
           const ev: RaceSimulationEvent = {
             furlong: marker,
@@ -737,7 +775,7 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
           };
           tickEvents.push(ev);
           allEvents.push(ev);
-        } else if (reactionRoll > 0.82) {
+        } else if (reactionRoll > slowCut) {
           speedFactor -= 0.07;
           status = 'CHECKED';
           r.errorsCount += 1;
@@ -1130,6 +1168,31 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
       ? computePrepPointsForRace(race, results, input.prepSeries, horses)
       : [];
 
+  const protestCase: ProtestHearingCase | null =
+    (inquiryTriggered && interferenceRecord) || (isPhotoFinish && winner && second)
+      ? buildProtestHearingCase({
+          race,
+          discipline,
+          appellantHorseId: interferenceRecord?.victim.horse.id ?? second!.horse.id,
+          respondentHorseId: interferenceRecord?.offender.horse.id ?? winner!.horse.id,
+          respondentActorId: interferenceRecord?.offender.actor.id ?? winner!.actor.id,
+          appellantName: interferenceRecord?.victim.horse.name ?? second!.horse.name,
+          respondentName: interferenceRecord?.offender.horse.name ?? winner!.horse.name,
+          marginAtWireLengths: winGapLengths,
+          incidentFurlong: interferenceRecord?.furlong ?? Math.max(1, totalDistance - 1),
+          isPhotoFinish,
+          precedentLog: input.precedentLog ?? [],
+        })
+      : null;
+
+  const worldCupAwards = computeWorldCupAwardsForRace({
+    race,
+    racecourse,
+    results,
+    horses,
+    shipments: input.shipments,
+  });
+
   return {
     raceId: race.id,
     distanceFurlongs: totalDistance,
@@ -1153,6 +1216,8 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
     oddsDriftAlerts,
     inquiryTriggered,
     stewardsInquiry,
+    protestCase,
+    worldCupAwards,
     events: allEvents,
   };
 }

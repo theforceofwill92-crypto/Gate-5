@@ -118,6 +118,58 @@ export function computeCapHandleMultiplier(caps: WageringCapRule[]): number {
   return round2(clamp(1.0 - cutoffDrag - ticketDrag, 0.78, 1.06));
 }
 
+/**
+ * Evaluates international reciprocity enforcement strength from bilateral treaty
+ * mutualBanEnforcement ratios and cross-border license rulings.
+ */
+export function computeReciprocityIntegrityBonus(params: {
+  mutualBanRatio: number;
+  enforcedBansCount: number;
+  temporaryStaysCount: number;
+}): number {
+  const { mutualBanRatio, enforcedBansCount, temporaryStaysCount } = params;
+  return round2(
+    clamp(
+      (mutualBanRatio - 0.5) * 6 + enforcedBansCount * 1.5 - temporaryStaysCount * 2.0,
+      -6,
+      8
+    )
+  );
+}
+
+/** Spawns a formal IntegrityCase targeting the trainer when a split B-sample confirms positive. */
+export function createIntegrityCaseFromDopingSample(params: {
+  sampleId: string;
+  raceId: string;
+  openedWeek: number;
+  trainerId: string;
+  evidenceScore: number;
+}): IntegrityCase {
+  const { sampleId, raceId, openedWeek, trainerId, evidenceScore } = params;
+  return {
+    id: `case_ad_${sampleId}`,
+    alertId: `ad_${sampleId}`,
+    raceId,
+    openedWeek,
+    targetRole: 'TRAINER',
+    targetId: trainerId,
+    chargeType: 'LATE_STEAM_ANOMALY',
+    evidenceScore: Math.round(clamp(evidenceScore, 60, 99)),
+    status: 'INVESTIGATING',
+  };
+}
+
+/** Computes integrity surveillance adjustment based on active fixed-odds operator feed compliance. */
+export function computeFixedOddsIntegrityFeedBonus(params: {
+  activeOperatorsCount: number;
+  subscribedCount: number;
+}): number {
+  const { activeOperatorsCount, subscribedCount } = params;
+  if (activeOperatorsCount <= 0) return 0;
+  const ratio = subscribedCount / activeOperatorsCount;
+  return round2(clamp((ratio - 0.65) * 12, -5, 4));
+}
+
 function parseFormAverage(formString: string): number {
   const nums = formString
     .split('-')

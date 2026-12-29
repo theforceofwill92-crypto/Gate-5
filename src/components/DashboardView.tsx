@@ -4,8 +4,9 @@
  * burnished gold (#c59b27), dark slate data surfaces (#1b2328), monospace telemetry.
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -26,13 +27,24 @@ import {
   formatUsd,
   formatUsdCompact,
 } from '../engine/economyEngine';
+import { buildGuidedWeeklyInbox } from '../engine/executiveInboxEngine';
+import type { GuidedInboxItem } from '../types/executiveInbox';
 import type { Discipline, RaceGrade, ScheduledRace } from '../types/racing';
+import type { ScenarioId } from '../types/scenarios';
+import { ExecutiveTrendCharts } from './ExecutiveTrendCharts';
+import { GuidedActionInbox } from './GuidedActionInbox';
+import { ScenarioChallengeCard } from './ScenarioChallengeCard';
+import type { InboxNavigationTarget } from './WeeklyActionInbox';
 
 export interface DashboardViewProps {
   governingBodyName?: string;
+  scenarioId?: ScenarioId;
   onNavigateToRace?: (raceId: string) => void;
+  onNavigateRoute?: (target: InboxNavigationTarget) => void;
+  onNavigateToInboxTarget?: (targetViewTab: string, targetEntityId?: string | null) => void;
   onOpenInquiries?: () => void;
   onOpenCourses?: () => void;
+  onChangeScenario?: () => void;
 }
 
 const DISCIPLINE_LABEL: Record<Discipline, string> = {
@@ -80,9 +92,13 @@ function buildSparklinePoints(values: number[], width: number, height: number): 
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   governingBodyName = 'International Turf & Track Authority',
+  scenarioId = 'SANDBOX_STEWARD',
   onNavigateToRace,
+  onNavigateRoute,
+  onNavigateToInboxTarget,
   onOpenInquiries,
   onOpenCourses,
+  onChangeScenario,
 }) => {
   const {
     seasonYear,
@@ -95,15 +111,138 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     humans,
     racecourses,
     schedule,
+    vetRecords,
+    protestCases,
+    dopingSamples,
+    integrityCases,
+    oddsAlerts,
+    weatherFronts,
+    laborGuilds,
+    licenseRequests,
+    postTimeSlots,
+    pressSessions,
+    renewalTalks,
+    summitResolutions,
     activeCrisis,
     newsFeed,
     inquiries,
     lastFinancialReport,
     financialHistory,
+    executiveHistory,
     takeoutRateOverride,
     advanceWeek,
     resolveCrisis,
+    ruleOnVetInspection,
+    orderSplitBSample,
+    shiftRacePostTime,
+    decideLicenseRequest,
+    clearOddsAlert,
   } = useCommissioner();
+
+  const [highlightedInboxId, setHighlightedInboxId] = useState<string | null>(null);
+
+  const guidedInboxItems = useMemo(
+    () =>
+      buildGuidedWeeklyInbox({
+        seasonYear,
+        currentWeek,
+        horses,
+        racecourses,
+        schedule,
+        vetRecords,
+        protestCases,
+        dopingSamples,
+        integrityCases,
+        oddsAlerts,
+        weatherFronts,
+        laborGuilds,
+        licenseRequests,
+        postTimeSlots,
+        pressSessions,
+        renewalTalks,
+        summitResolutions,
+      }),
+    [
+      seasonYear,
+      currentWeek,
+      horses,
+      racecourses,
+      schedule,
+      vetRecords,
+      protestCases,
+      dopingSamples,
+      integrityCases,
+      oddsAlerts,
+      weatherFronts,
+      laborGuilds,
+      licenseRequests,
+      postTimeSlots,
+      pressSessions,
+      renewalTalks,
+      summitResolutions,
+    ]
+  );
+
+  const criticalBlockers = useMemo(
+    () =>
+      guidedInboxItems.filter(
+        (item) => item.isAdvanceBlocker || item.severity === 'CRITICAL_BLOCKER'
+      ),
+    [guidedInboxItems]
+  );
+
+  const handleInboxJumpToDesk = (targetViewTab: string, targetEntityId: string | null) => {
+    if (onNavigateToInboxTarget) {
+      onNavigateToInboxTarget(targetViewTab, targetEntityId);
+      return;
+    }
+    if (targetViewTab === 'RACE_DAY' && targetEntityId && onNavigateToRace) {
+      onNavigateToRace(targetEntityId);
+      return;
+    }
+    if (onNavigateRoute) {
+      onNavigateRoute({
+        routeId: targetViewTab as InboxNavigationTarget['routeId'],
+        raceId: targetViewTab === 'RACE_DAY' ? targetEntityId ?? undefined : undefined,
+      });
+    }
+  };
+
+  const handleInboxQuickAction = (item: GuidedInboxItem) => {
+    if (!item.quickActionKind || !item.targetEntityId) return;
+    switch (item.quickActionKind) {
+      case 'UPHOLD_VET_SCRATCH':
+        ruleOnVetInspection(item.targetEntityId, 'UPHOLD_SCRATCH');
+        break;
+      case 'ORDER_SPLIT_B_SAMPLE':
+        orderSplitBSample(item.targetEntityId);
+        break;
+      case 'SHIFT_CLASHING_POST_TIME':
+        shiftRacePostTime(item.targetEntityId, 30);
+        break;
+      case 'APPROVE_GUEST_PERMIT':
+        decideLicenseRequest(item.targetEntityId, 'APPROVE');
+        break;
+      case 'DISMISS_LOW_ALERT':
+        clearOddsAlert(item.targetEntityId);
+        break;
+    }
+    if (highlightedInboxId === item.id) {
+      setHighlightedInboxId(null);
+    }
+  };
+
+  const handleFocusTopBlocker = () => {
+    const top = criticalBlockers[0];
+    if (top) {
+      setHighlightedInboxId(top.id);
+    }
+  };
+
+  const handleForceAdvance = () => {
+    setHighlightedInboxId(null);
+    advanceWeek();
+  };
 
   const courseById = useMemo(
     () => new Map(racecourses.map((c) => [c.id, c])),
@@ -239,14 +378,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {pendingInquiries.length} Pending Inquiry
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => advanceWeek()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#c59b27] px-5 py-3 text-sm font-bold text-[#0f291e] hover:bg-[#ddb74b] active:scale-[0.99] transition-all shadow-lg"
-            >
-              <Play className="h-4 w-4 fill-[#0f291e]" />
-              Advance to Race Day
-            </button>
+            {criticalBlockers.length > 0 ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleFocusTopBlocker}
+                  className="inline-flex items-center gap-2 rounded-xl border-2 border-[#c85a6a] bg-[#8b2635] px-4 py-2.5 text-xs font-bold text-[#f8f5ee] hover:bg-[#a32e3f] active:scale-[0.99] transition-all shadow-lg"
+                >
+                  <AlertOctagon className="h-4 w-4 text-[#f8f5ee]" />
+                  Advance Blocked ({criticalBlockers.length} Critical)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleForceAdvance}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#c59b27] bg-[#1a4331] px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#ddb74b] hover:bg-[#c59b27] hover:text-[#0f291e] transition-colors"
+                >
+                  Advance Anyway (Auto-Defer)
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleForceAdvance}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#c59b27] px-5 py-3 text-sm font-bold text-[#0f291e] hover:bg-[#ddb74b] active:scale-[0.99] transition-all shadow-lg"
+              >
+                <Play className="h-4 w-4 fill-[#0f291e]" />
+                Advance to Race Day
+              </button>
+            )}
           </div>
         </div>
 
@@ -466,6 +625,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
         </section>
+
+        {/* Guided Weekly Action Inbox */}
+        <GuidedActionInbox
+          seasonYear={seasonYear}
+          currentWeek={currentWeek}
+          items={guidedInboxItems}
+          highlightedItemId={highlightedInboxId}
+          onJumpToDesk={handleInboxJumpToDesk}
+          onQuickAction={handleInboxQuickAction}
+          onAdvanceWeek={handleForceAdvance}
+        />
+
+        {/* Active Commissioner Scenario Objectives */}
+        <ScenarioChallengeCard
+          scenarioId={scenarioId}
+          onChangeScenario={onChangeScenario}
+        />
+
+        {/* Multi-Series Recharts Executive Telemetry Grid */}
+        <ExecutiveTrendCharts
+          history={executiveHistory}
+          currentSeasonYear={seasonYear}
+        />
 
         {/* Main Two-Column Executive Split */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">

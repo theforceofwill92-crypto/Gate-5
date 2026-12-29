@@ -98,6 +98,26 @@ export const RulebookReportView: React.FC = () => {
     capitalProjects,
     sanctuaries,
     aftercarePlacements,
+    protestCases,
+    precedentLog,
+    weatherFronts,
+    surfaceSwitches,
+    reciprocityTreaties,
+    licenseRequests,
+    exoticPools,
+    carryoverHistory,
+    venueHospitality,
+    marqueeSponsors,
+    bioPassports,
+    dopingSamples,
+    laborGuilds,
+    fixedOddsOperators,
+    toteBookieSnapshots,
+    summitResolutions,
+    pressSessions,
+    worldCupStandings,
+    namingAssets,
+    namingBids,
     amendPolicyStrictness,
     runDiagnosticsAudit,
     generateCurrentSeasonReport,
@@ -639,6 +659,26 @@ export const RulebookReportView: React.FC = () => {
                 ['Capital', capitalProjects.length],
                 ['Sanctuaries', sanctuaries.length],
                 ['Placements', aftercarePlacements.length],
+                ['Protests', protestCases.length],
+                ['Precedents', precedentLog.length],
+                ['Fronts', weatherFronts.length],
+                ['Switches', surfaceSwitches.length],
+                ['Treaties', reciprocityTreaties.length],
+                ['Permits', licenseRequests.length],
+                ['Pools', exoticPools.length],
+                ['Carryovers', carryoverHistory.length],
+                ['Hospitality', venueHospitality.length],
+                ['Sponsors', marqueeSponsors.length],
+                ['Passports', bioPassports.length],
+                ['Samples', dopingSamples.length],
+                ['Guilds', laborGuilds.length],
+                ['Bookies', fixedOddsOperators.length],
+                ['Splits', toteBookieSnapshots.length],
+                ['Summits', summitResolutions.length],
+                ['Press', pressSessions.length],
+                ['World Cup', worldCupStandings.length],
+                ['Assets', namingAssets.length],
+                ['Title Bids', namingBids.length],
               ].map(([label, count]) => (
                 <div
                   key={String(label)}
@@ -657,7 +697,7 @@ export const RulebookReportView: React.FC = () => {
                   Latest Diagnostic Log ({lastDiagnostics.length} Checks)
                 </h3>
                 <span className="font-mono text-[10px] text-[#9aa7b0]">
-                  SCHEMA v6
+                  SCHEMA v12
                 </span>
               </div>
               <div className="divide-y divide-[#36454e]">

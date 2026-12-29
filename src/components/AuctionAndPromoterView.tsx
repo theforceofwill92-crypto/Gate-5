@@ -35,6 +35,7 @@ import {
   PEDIGREE_GRADE_LABELS,
   VET_SCOPE_LABELS,
 } from '../engine/auctionPromoterEngine';
+import { playAuctionHammer } from '../engine/soundEngine';
 import type {
   AuctionLot,
   AuctionLotStatus,
@@ -589,6 +590,7 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                                       type="button"
                                       onClick={() => {
                                         hammerLot(lot.id);
+                                        playAuctionHammer();
                                         setSelectedLotId(lot.id);
                                         showSalesToast(`Hammer dropped on ${lot.horseName}.`);
                                       }}
@@ -710,6 +712,7 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                           type="button"
                           onClick={() => {
                             hammerLot(spotlightLot.id);
+                            playAuctionHammer();
                             showSalesToast(`Hammer dropped on ${spotlightLot.horseName}.`);
                           }}
                           className="rounded-xl bg-[#c59b27] hover:bg-[#d8ad35] text-[#0f291e] font-mono text-xs font-bold py-2.5 px-3 transition flex items-center justify-center gap-1.5"

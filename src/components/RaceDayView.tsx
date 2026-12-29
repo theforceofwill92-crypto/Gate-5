@@ -34,6 +34,13 @@ import {
   type RaceSimulationOutput,
   type RunnerTickSnapshot,
 } from '../engine/raceSimulator';
+import {
+  playFurlongHoofPulse,
+  playPhotoFinishChime,
+  playStartingGateClang,
+  playStewardGavel,
+} from '../engine/soundEngine';
+import { LiveOvalTrackSvg } from './LiveOvalTrackSvg';
 import type {
   Discipline,
   InquiryStatus,
@@ -124,6 +131,10 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
     customMatchEvents,
     apprentices,
     capitalProjects,
+    precedentLog,
+    licenseRequests,
+    dopingSamples,
+    laborGuilds,
     recordRaceResults,
     resolveStewardsInquiry,
   } = useCommissioner();
@@ -213,9 +224,14 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
     committedRaceRef.current = null;
   }, [selectedRace?.id]);
 
-  // Trigger visual + haptic flash briefly on Photo Finish / Inquiry.
+  // Trigger visual + haptic + audio flash briefly on Photo Finish / Inquiry.
   const triggerAlertFlash = useCallback((kind: 'PHOTO' | 'INQUIRY') => {
     setFlashKind(kind);
+    if (kind === 'PHOTO') {
+      playPhotoFinishChime();
+    } else {
+      playStewardGavel();
+    }
     safeVibrate(kind === 'INQUIRY' ? [80, 50, 120] : [60, 40, 60]);
     window.setTimeout(() => setFlashKind(null), 1600);
   }, []);
@@ -229,7 +245,8 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
         sim.raceId,
         sim.results,
         sim.inquiryTriggered && sim.stewardsInquiry ? sim.stewardsInquiry : undefined,
-        sim.oddsDriftAlerts
+        sim.oddsDriftAlerts,
+        sim.protestCase
       );
     },
     [recordRaceResults, selectedRace]
@@ -256,6 +273,11 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
         weightAllowanceLbs: matchingCustomEvent?.weightAllowanceLbs,
         apprentices,
         capitalProjects,
+        precedentLog,
+        licenseRequests,
+        dopingSamples,
+        laborGuilds,
+        shipments,
       });
       setSimulation(output);
       setAppliedRulingBanner(null);
@@ -273,6 +295,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
           triggerAlertFlash('PHOTO');
         }
       } else {
+        playStartingGateClang();
         setTickIndex(0);
         setIsPlaying(true);
       }
@@ -292,6 +315,11 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
       customMatchEvents,
       apprentices,
       capitalProjects,
+      precedentLog,
+      licenseRequests,
+      dopingSamples,
+      laborGuilds,
+      shipments,
       commitIfNeeded,
       triggerAlertFlash,
     ]
@@ -313,12 +341,52 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
       return;
     }
 
+    const currentTick = simulation.ticks[tickIndex];
+    const paceIntensity =
+      currentTick?.paceHeat === 'HOT'
+        ? 0.95
+        : currentTick?.paceHeat === 'HONEST'
+          ? 0.65
+          : 0.42;
+    playFurlongHoofPulse(paceIntensity);
+
     const stepMs = speed === 2 ? 260 : 540;
     const timer = window.setTimeout(() => {
       setTickIndex((prev) => Math.min(lastIdx, prev + 1));
     }, stepMs);
     return () => window.clearTimeout(timer);
   }, [isPlaying, tickIndex, simulation, speed, commitIfNeeded, triggerAlertFlash]);
+
+  // Spacebar toggles play/pause on Race Day; Esc closes Stewards' Review modal.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (e.key === 'Escape' && stewardsOpen) {
+        setStewardsOpen(false);
+        setManualReviewActive(false);
+        return;
+      }
+      if (e.code === 'Space' && !isTyping && simulation) {
+        e.preventDefault();
+        const lastIdx = Math.max(0, simulation.ticks.length - 1);
+        if (tickIndex >= lastIdx) {
+          playStartingGateClang();
+          setTickIndex(0);
+          setIsPlaying(true);
+        } else {
+          setIsPlaying((p) => !p);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [simulation, tickIndex, stewardsOpen]);
 
   const activeTick = simulation?.ticks[Math.min(tickIndex, simulation.ticks.length - 1)] ?? null;
   const isFinished = Boolean(
@@ -423,6 +491,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
     );
     setStewardsOpen(false);
     setManualReviewActive(false);
+    playStewardGavel();
     safeVibrate(decision === 'UPHELD_DQ' ? [90, 40, 90] : 50);
   };
 
@@ -739,207 +808,41 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                 </div>
               </div>
 
-              {/* SVG Track Surface */}
-              <div className="rounded-xl overflow-hidden border border-[#c59b27]/40 bg-[#0d1f16]">
-                <svg
-                  viewBox="0 0 640 280"
-                  className="w-full h-auto block"
-                  role="img"
-                  aria-label="Animated 2D racecourse track showing saddlecloth runner positions"
-                >
-                  {isStraightTrack ? (
-                    <>
-                      {/* Quarter Horse Straightaway Chute */}
-                      <rect x="0" y="0" width="640" height="280" fill="#13291e" />
-                      <rect
-                        x="36"
-                        y="40"
-                        width="568"
-                        height="200"
-                        rx="12"
-                        fill={trackColor}
-                        stroke="#c59b27"
-                        strokeWidth="2.5"
-                      />
-                      {/* Lane dividers */}
-                      {[1, 2, 3, 4, 5].map((ln) => (
-                        <line
-                          key={ln}
-                          x1="36"
-                          y1={40 + ln * (200 / 6)}
-                          x2="604"
-                          y2={40 + ln * (200 / 6)}
-                          stroke="rgba(255,255,255,0.2)"
-                          strokeDasharray="6 6"
-                        />
-                      ))}
-                      {/* Starting Gate */}
-                      <rect x="52" y="42" width="12" height="196" fill="#1b2328" stroke="#f8f5ee" strokeWidth="1.5" />
-                      <text x="58" y="30" fill="#ddb74b" fontSize="10" fontFamily="monospace" textAnchor="middle">
-                        GATE
-                      </text>
-                      {/* Furlong Marks */}
-                      {[0.25, 0.5, 0.75].map((frac) => {
-                        const x = 64 + frac * 508;
-                        return (
-                          <g key={frac}>
-                            <line
-                              x1={x}
-                              y1="40"
-                              x2={x}
-                              y2="240"
-                              stroke="rgba(255,255,255,0.25)"
-                              strokeDasharray="4 4"
-                            />
-                            <text x={x} y="30" fill="#9aa7b0" fontSize="10" fontFamily="monospace" textAnchor="middle">
-                              {(frac * selectedRace.distanceFurlongs).toFixed(1)}f
-                            </text>
-                          </g>
-                        );
-                      })}
-                      {/* Finish Wire */}
-                      <line x1="572" y1="36" x2="572" y2="244" stroke="#c59b27" strokeWidth="4" />
-                      <text x="572" y="262" fill="#ddb74b" fontSize="11" fontFamily="monospace" fontWeight="bold" textAnchor="middle">
-                        FINISH
-                      </text>
-
-                      {/* Straightaway Runners */}
-                      {(activeTick?.runners ?? selectedRace.entries.map((e, i): RunnerTickSnapshot => ({
-                        horseId: e.horseId,
-                        horseName: horsesById.get(e.horseId)?.name ?? e.horseId,
-                        postPosition: e.postPosition,
-                        distanceFurlongs: 0,
-                        cumulativeSeconds: 0,
-                        splitSeconds: 0,
-                        lane: e.postPosition,
-                        energyPct: 100,
-                        speedFps: 0,
-                        groundLossFeet: 0,
-                        rank: i + 1,
-                        status: 'RUNNING',
-                      }))).map((runner, idx, list) => {
-                        const progress = Math.min(1, runner.distanceFurlongs / selectedRace.distanceFurlongs);
-                        const x = 64 + progress * 508;
-                        const rowH = 190 / Math.max(1, list.length);
-                        const y = 45 + rowH * (idx + 0.5);
-                        const bg = SADDLECLOTH_COLORS[(runner.postPosition - 1) % SADDLECLOTH_COLORS.length];
-                        const hazardRing =
-                          runner.status === 'UNSEATED'
-                            ? '#8b2635'
-                            : runner.status !== 'RUNNING' && runner.status !== 'FINISHED'
-                              ? '#f5c469'
-                              : '#f8f5ee';
-                        return (
-                          <g
-                            key={runner.horseId}
-                            style={{ transform: `translate(${x}px, ${y}px)`, transition: 'transform 0.45s linear' }}
-                          >
-                            <circle r="11" fill={bg} stroke={hazardRing} strokeWidth="2.5" />
-                            <text
-                              y="4"
-                              fill="#f8f5ee"
-                              fontSize="10"
-                              fontFamily="monospace"
-                              fontWeight="bold"
-                              textAnchor="middle"
-                            >
-                              {runner.postPosition}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </>
-                  ) : (
-                    <>
-                      {/* Oval Course for Flat Turf, Flat Dirt, Harness, and Steeplechase */}
-                      <rect x="0" y="0" width="640" height="280" fill="#0f291e" />
-                      {/* Outer track band */}
-                      <ellipse cx="320" cy="140" rx="262" ry="112" fill={trackColor} stroke="#c59b27" strokeWidth="2.5" />
-                      {/* Inner turf infield */}
-                      <ellipse cx="320" cy="140" rx="196" ry="62" fill="#173e2d" stroke="#f8f5ee" strokeWidth="2" />
-                      {/* Center emblem text */}
-                      <text x="320" y="136" fill="#ddb74b" fontSize="13" fontFamily="serif" fontWeight="bold" textAnchor="middle">
-                        {selectedCourse.name}
-                      </text>
-                      <text x="320" y="154" fill="#9aa7b0" fontSize="10" fontFamily="monospace" textAnchor="middle">
-                        {selectedCourse.surface} · {selectedCourse.currentGoing} · {selectedRace.distanceFurlongs}f
-                      </text>
-
-                      {/* Steeplechase hurdle obstacle markers */}
-                      {selectedRace.discipline === 'STEEPLECHASE' &&
-                        [0.2, 0.45, 0.7, 0.88].map((frac) => {
-                          const p1 = getOvalCoordinate(frac, 1);
-                          const p2 = getOvalCoordinate(frac, 5);
-                          return (
-                            <line
-                              key={frac}
-                              x1={p1.x}
-                              y1={p1.y}
-                              x2={p2.x}
-                              y2={p2.y}
-                              stroke="#8b5a2b"
-                              strokeWidth="5"
-                              strokeLinecap="round"
-                            />
-                          );
-                        })}
-
-                      {/* Finish Wire at top center */}
-                      <line x1="320" y1="24" x2="320" y2="82" stroke="#c59b27" strokeWidth="4" />
-                      <text x="320" y="16" fill="#ddb74b" fontSize="10" fontFamily="monospace" fontWeight="bold" textAnchor="middle">
-                        FINISH / START
-                      </text>
-
-                      {/* Oval Runners */}
-                      {(activeTick?.runners ?? selectedRace.entries.map((e, i): RunnerTickSnapshot => ({
-                        horseId: e.horseId,
-                        horseName: horsesById.get(e.horseId)?.name ?? e.horseId,
-                        postPosition: e.postPosition,
-                        distanceFurlongs: 0,
-                        cumulativeSeconds: 0,
-                        splitSeconds: 0,
-                        lane: e.postPosition,
-                        energyPct: 100,
-                        speedFps: 0,
-                        groundLossFeet: 0,
-                        rank: i + 1,
-                        status: 'RUNNING',
-                      }))).map((runner) => {
-                        const progress = Math.min(1, runner.distanceFurlongs / selectedRace.distanceFurlongs);
-                        const pt = getOvalCoordinate(progress, Math.min(5, Math.max(1, runner.lane)));
-                        const bg = SADDLECLOTH_COLORS[(runner.postPosition - 1) % SADDLECLOTH_COLORS.length];
-                        const hazardRing =
-                          runner.status === 'UNSEATED'
-                            ? '#8b2635'
-                            : runner.status !== 'RUNNING' && runner.status !== 'FINISHED'
-                              ? '#f5c469'
-                              : '#f8f5ee';
-                        return (
-                          <g
-                            key={runner.horseId}
-                            style={{
-                              transform: `translate(${pt.x}px, ${pt.y}px)`,
-                              transition: 'transform 0.45s linear',
-                            }}
-                          >
-                            <circle r="11" fill={bg} stroke={hazardRing} strokeWidth="2.5" />
-                            <text
-                              y="4"
-                              fill="#f8f5ee"
-                              fontSize="10"
-                              fontFamily="monospace"
-                              fontWeight="bold"
-                              textAnchor="middle"
-                            >
-                              {runner.postPosition}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </>
-                  )}
-                </svg>
-              </div>
+              {/* Upgraded Live SVG Track Surface (Silks, Pace Heat, Telemetry Bar) */}
+              <LiveOvalTrackSvg
+                race={selectedRace}
+                course={selectedCourse}
+                runners={
+                  activeTick?.runners ??
+                  selectedRace.entries.map((e, i): RunnerTickSnapshot => ({
+                    horseId: e.horseId,
+                    horseName: horsesById.get(e.horseId)?.name ?? e.horseId,
+                    postPosition: e.postPosition,
+                    distanceFurlongs: 0,
+                    cumulativeSeconds: 0,
+                    splitSeconds: 0,
+                    lane: e.postPosition,
+                    energyPct: 100,
+                    speedFps: 0,
+                    groundLossFeet: 0,
+                    rank: i + 1,
+                    status: 'RUNNING',
+                  }))
+                }
+                paceHeat={activeTick?.paceHeat ?? 'SLOW'}
+                trackColor={trackColor}
+                isPhotoFinish={Boolean(simulation?.isPhotoFinish)}
+                isFinished={isFinished}
+                winningMarginLabel={simulation?.winningMarginLabel}
+                jockeyNameByHorseId={
+                  new Map(
+                    selectedRace.entries.map((e) => [
+                      e.horseId,
+                      humansById.get(e.jockeyOrDriverId)?.name ?? 'Licensed Rider',
+                    ])
+                  )
+                }
+              />
 
               {/* Scrubber & Live Fractional Callouts */}
               {simulation && (

@@ -1,31 +1,42 @@
 /**
  * Turf & Track Commissioner — Root Application Shell
  * Combines SetupWizard, DashboardView, RaceDayView, CalendarView, RegistryView,
- * LegacyArchive, and CrisisModal inside a responsive Heritage Turf Club navigation
- * shell with multi-slot LocalStorage save management, JSON export/import, and
- * synthesized Web Audio cues.
+ * LegacyArchive, CrisisModal, and CommandPaletteModal inside a responsive Heritage
+ * Turf Club navigation shell featuring 4 grouped executive dropdowns, a compact
+ * mobile bottom bar with slide-over drawer, multi-slot LocalStorage save vault,
+ * JSON export/import, keyboard shortcuts, and persistent Web Audio foley controls.
  */
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeftRight,
   BookOpen,
+  Briefcase,
   Calendar,
+  ChevronDown,
   ClipboardCheck,
   Compass,
   Crown,
   Download,
   Flag,
+  FlaskConical,
   Gavel,
   Globe,
   GraduationCap,
   Heart,
   LayoutDashboard,
+  Menu,
+  Mic,
   RotateCcw,
   Save,
   Scale,
+  Search,
   Shield,
   Trash2,
+  Trophy,
   Upload,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -36,20 +47,40 @@ import {
   type SaveSlotId,
 } from './context/CommissionerContext';
 import { formatUsdCompact } from './engine/economyEngine';
+import { getScenarioById, isValidScenarioId } from './engine/scenarioEngine';
+import type { ScenarioId } from './types/scenarios';
+import {
+  isSoundMuted,
+  playSaveChime,
+  playStewardGavel,
+  playUiTap,
+  toggleSoundMuted,
+  unlockAudio,
+} from './engine/soundEngine';
 import { AcademyAndCapitalView } from './components/AcademyAndCapitalView';
 import { AftercareAndAlmanacView } from './components/AftercareAndAlmanacView';
 import { AuctionAndPromoterView } from './components/AuctionAndPromoterView';
 import { BroadcastIntegrityView } from './components/BroadcastIntegrityView';
 import { CalendarView } from './components/CalendarView';
+import {
+  CommandPaletteModal,
+  type CommandPaletteNavOption,
+} from './components/CommandPaletteModal';
 import { CrisisModal } from './components/CrisisModal';
 import { DashboardView } from './components/DashboardView';
+import { FilmRoomAndWeatherView } from './components/FilmRoomAndWeatherView';
+import { HospitalityAndLabView } from './components/HospitalityAndLabView';
+import { LaborAndFixedOddsView } from './components/LaborAndFixedOddsView';
 import { LegacyArchive } from './components/LegacyArchive';
 import { OperationsView } from './components/OperationsView';
 import { PrepAndAgentsView } from './components/PrepAndAgentsView';
 import { RaceDayView } from './components/RaceDayView';
+import { ReciprocityAndExoticsView } from './components/ReciprocityAndExoticsView';
 import { RegistryView } from './components/RegistryView';
 import { RulebookReportView } from './components/RulebookReportView';
 import { SetupWizard, type CharterSetupConfig } from './components/SetupWizard';
+import { SummitAndPressView } from './components/SummitAndPressView';
+import { WorldCupAndNamingView } from './components/WorldCupAndNamingView';
 
 type AppRoute =
   | 'DASHBOARD'
@@ -59,11 +90,35 @@ type AppRoute =
   | 'ACADEMY_WORKS'
   | 'AFTERCARE_ALMANAC'
   | 'OPERATIONS'
+  | 'HOSPITALITY_LAB'
+  | 'LABOR_BOOKIES'
+  | 'FILM_WEATHER'
+  | 'RECIPROCITY_POOLS'
   | 'MEDIA_INTEGRITY'
   | 'CALENDAR'
   | 'REGISTRY'
   | 'ARCHIVE'
+  | 'WORLD_CUP_NAMING'
+  | 'SUMMIT_PRESS'
   | 'GOVERNANCE';
+
+type NavGroupId = 'RACING' | 'INTEGRITY_LAW' | 'ECONOMY_MEDIA' | 'LEGACY_GOVERNANCE';
+
+interface NavRouteDef {
+  id: AppRoute;
+  label: string;
+  shortLabel: string;
+  description: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+interface NavGroupDef {
+  id: NavGroupId;
+  label: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+  items: NavRouteDef[];
+}
 
 const CHARTER_META_KEY = 'ttc_charter_meta_v1';
 
@@ -71,6 +126,7 @@ interface CharterMeta {
   governingBodyName: string;
   archetype: CharterSetupConfig['archetype'];
   startingEra: CharterSetupConfig['startingEra'];
+  scenarioId?: ScenarioId;
   initialized: boolean;
 }
 
@@ -94,68 +150,199 @@ function writeCharterMeta(meta: CharterMeta): void {
   }
 }
 
-/** Synthesizes delicate Heritage brass/chime UI cues via Web Audio API with zero asset downloads. */
-function playTurfCue(enabled: boolean, kind: 'tap' | 'save' | 'gavel'): void {
-  if (!enabled || typeof window === 'undefined') return;
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    const now = ctx.currentTime;
+const NAV_GROUPS: NavGroupDef[] = [
+  {
+    id: 'RACING',
+    label: 'Racing',
+    subtitle: 'Card Desk, Live Meets & Championship Series',
+    icon: Flag,
+    items: [
+      {
+        id: 'DASHBOARD',
+        label: 'Executive Desk',
+        shortLabel: 'Desk',
+        description: 'Weekly briefing, treasury snapshot, trust & directives',
+        icon: LayoutDashboard,
+      },
+      {
+        id: 'RACE_DAY',
+        label: 'Race Day Stand',
+        shortLabel: 'Race Day',
+        description: 'Live furlong simulation, tote board & stewards desk',
+        icon: Flag,
+      },
+      {
+        id: 'PREP_AGENTS',
+        label: 'Prep & Agents',
+        shortLabel: 'Prep',
+        description: 'Workouts, rider bookings, weights & agent tenders',
+        icon: Compass,
+      },
+      {
+        id: 'CALENDAR',
+        label: 'Stakes Calendar',
+        shortLabel: 'Calendar',
+        description: 'Full season graded stakes schedule & regional fixtures',
+        icon: Calendar,
+      },
+      {
+        id: 'WORLD_CUP_NAMING',
+        label: 'World Cup & Naming',
+        shortLabel: 'Cup',
+        description: 'Regional championship points & naming-rights auctions',
+        icon: Trophy,
+      },
+    ],
+  },
+  {
+    id: 'INTEGRITY_LAW',
+    label: 'Integrity & Law',
+    subtitle: 'Hearings, Forensics, Labor & Summit Rulings',
+    icon: Scale,
+    items: [
+      {
+        id: 'FILM_WEATHER',
+        label: 'Film Room & Weather',
+        shortLabel: 'Film',
+        description: 'Replay inquiry hearings, protests & track conditions',
+        icon: Video,
+      },
+      {
+        id: 'HOSPITALITY_LAB',
+        label: 'Anti-Doping Lab & Suites',
+        shortLabel: 'Lab',
+        description: 'Split-B lab forensics, gate attendance & turf suites',
+        icon: FlaskConical,
+      },
+      {
+        id: 'LABOR_BOOKIES',
+        label: 'Labor & Fixed-Odds',
+        shortLabel: 'Labor',
+        description: 'Backstretch guilds, CBAs & bookmaker licensing',
+        icon: Briefcase,
+      },
+      {
+        id: 'SUMMIT_PRESS',
+        label: 'Summit & Press Room',
+        shortLabel: 'Summit',
+        description: 'Global stewards resolutions & press briefings',
+        icon: Mic,
+      },
+    ],
+  },
+  {
+    id: 'ECONOMY_MEDIA',
+    label: 'Economy & Media',
+    subtitle: 'Sales Rings, Operations, Pools & Broadcast',
+    icon: Gavel,
+    items: [
+      {
+        id: 'SALES_MATCH',
+        label: 'Sales & Match Races',
+        shortLabel: 'Sales',
+        description: 'Yearling auctions, vet scopes & promoter match races',
+        icon: Gavel,
+      },
+      {
+        id: 'OPERATIONS',
+        label: 'Regional Operations',
+        shortLabel: 'Ops',
+        description: 'Facility upkeep, charter flights & shipping logistics',
+        icon: Globe,
+      },
+      {
+        id: 'RECIPROCITY_POOLS',
+        label: 'Reciprocity & Pools',
+        shortLabel: 'Pools',
+        description: 'Cross-border licenses, treaties & commingled exotics',
+        icon: ArrowLeftRight,
+      },
+      {
+        id: 'MEDIA_INTEGRITY',
+        label: 'Media & Broadcast',
+        shortLabel: 'Media',
+        description: 'Broadcast rights deals, telemetry & integrity alerts',
+        icon: Scale,
+      },
+    ],
+  },
+  {
+    id: 'LEGACY_GOVERNANCE',
+    label: 'Legacy & Governance',
+    subtitle: 'Academy, Welfare, Registry & Rulebook',
+    icon: Crown,
+    items: [
+      {
+        id: 'ACADEMY_WORKS',
+        label: 'Academy & Capital',
+        shortLabel: 'Academy',
+        description: 'Apprentice riders, bug tiers & track capital works',
+        icon: GraduationCap,
+      },
+      {
+        id: 'AFTERCARE_ALMANAC',
+        label: 'Aftercare & Almanac',
+        shortLabel: 'Almanac',
+        description: 'Accredited sanctuaries, grants & track records',
+        icon: Heart,
+      },
+      {
+        id: 'REGISTRY',
+        label: 'Official Registry',
+        shortLabel: 'Registry',
+        description: 'Active horses, racecourses, syndicates & licensees',
+        icon: BookOpen,
+      },
+      {
+        id: 'ARCHIVE',
+        label: 'Legacy Archive',
+        shortLabel: 'Legacy',
+        description: 'Hall of Fame, past champions & seasonal history',
+        icon: Crown,
+      },
+      {
+        id: 'GOVERNANCE',
+        label: 'Rulebook & Audit',
+        shortLabel: 'Gov',
+        description: 'Statutory governance, ledger audits & report cards',
+        icon: ClipboardCheck,
+      },
+    ],
+  },
+];
 
-    if (kind === 'save') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.14);
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-      osc.start(now);
-      osc.stop(now + 0.3);
-    } else if (kind === 'gavel') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(196, now);
-      osc.frequency.exponentialRampToValueAtTime(98, now + 0.12);
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      osc.start(now);
-      osc.stop(now + 0.18);
-    } else {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(440, now);
-      gain.gain.setValueAtTime(0.025, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-      osc.start(now);
-      osc.stop(now + 0.09);
-    }
-  } catch {
-    // Gracefully skip if browser autoplay policy blocks audio.
-  }
+const ALL_NAV_ITEMS: NavRouteDef[] = NAV_GROUPS.flatMap((group) => group.items);
+const VALID_ROUTES = new Set<AppRoute>(ALL_NAV_ITEMS.map((item) => item.id));
+
+const MOBILE_PRIMARY_IDS: AppRoute[] = [
+  'DASHBOARD',
+  'RACE_DAY',
+  'SUMMIT_PRESS',
+  'WORLD_CUP_NAMING',
+];
+
+const MOBILE_PRIMARY_ITEMS: NavRouteDef[] = MOBILE_PRIMARY_IDS.map(
+  (id) => ALL_NAV_ITEMS.find((item) => item.id === id) as NavRouteDef,
+);
+
+function findGroupForRoute(route: AppRoute): NavGroupDef {
+  return (
+    NAV_GROUPS.find((group) => group.items.some((item) => item.id === route)) ??
+    NAV_GROUPS[0]
+  );
 }
 
-const NAV_ITEMS: { id: AppRoute; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'DASHBOARD', label: 'Desk', icon: LayoutDashboard },
-  { id: 'RACE_DAY', label: 'Race Day', icon: Flag },
-  { id: 'PREP_AGENTS', label: 'Prep', icon: Compass },
-  { id: 'SALES_MATCH', label: 'Sales', icon: Gavel },
-  { id: 'ACADEMY_WORKS', label: 'Academy', icon: GraduationCap },
-  { id: 'AFTERCARE_ALMANAC', label: 'Almanac', icon: Heart },
-  { id: 'OPERATIONS', label: 'Ops', icon: Globe },
-  { id: 'MEDIA_INTEGRITY', label: 'Media', icon: Scale },
-  { id: 'CALENDAR', label: 'Calendar', icon: Calendar },
-  { id: 'REGISTRY', label: 'Registry', icon: BookOpen },
-  { id: 'ARCHIVE', label: 'Legacy', icon: Crown },
-  { id: 'GOVERNANCE', label: 'Gov', icon: ClipboardCheck },
-];
+function findItemForRoute(route: AppRoute): NavRouteDef {
+  return ALL_NAV_ITEMS.find((item) => item.id === route) ?? ALL_NAV_ITEMS[0];
+}
 
 const AppShell: React.FC = () => {
   const {
     seasonYear,
     currentWeek,
     activeSlot,
+    storageError,
+    clearStorageError,
     saveToSlot,
     loadFromSlot,
     deleteSlot,
@@ -163,8 +350,6 @@ const AppShell: React.FC = () => {
     exportSaveJson,
     importSaveJson,
     resetNewSeason,
-    toggleDiscipline,
-    activeDisciplines,
     pushNewsItem,
   } = useCommissioner();
 
@@ -173,45 +358,169 @@ const AppShell: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>('DASHBOARD');
   const [focusedRaceId, setFocusedRaceId] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState<boolean>(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [openGroupId, setOpenGroupId] = useState<NavGroupId | null>(null);
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [toast, setToast] = useState<string | null>(null);
+  const [, setVaultVersion] = useState<number>(0);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const navGroupsRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const commandPaletteOptions = useMemo<CommandPaletteNavOption[]>(
+    () =>
+      NAV_GROUPS.flatMap((group) =>
+        group.items.map((item) => ({
+          routeId: item.id,
+          label: item.label,
+          groupLabel: group.label,
+          description: item.description,
+        })),
+      ),
+    [],
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3000);
   }, []);
 
-  const handleNavigate = (nextRoute: AppRoute, raceId?: string) => {
-    playTurfCue(soundEnabled, 'tap');
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Lazily unlock Web Audio API on the user's first gesture.
+  useEffect(() => {
+    const handleFirstGesture = () => {
+      unlockAudio();
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true });
+    window.addEventListener('keydown', handleFirstGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+    };
+  }, []);
+
+  // Close desktop dropdown menus on outside pointer click.
+  useEffect(() => {
+    if (!openGroupId) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        navGroupsRef.current &&
+        event.target instanceof Node &&
+        !navGroupsRef.current.contains(event.target)
+      ) {
+        setOpenGroupId(null);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => window.removeEventListener('mousedown', handlePointerDown);
+  }, [openGroupId]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K opens Command Palette; Esc closes overlays.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === 'k') {
+        event.preventDefault();
+        unlockAudio();
+        playUiTap();
+        setOpenGroupId(null);
+        setDrawerOpen(false);
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (paletteOpen) {
+          event.preventDefault();
+          setPaletteOpen(false);
+        } else if (vaultOpen) {
+          event.preventDefault();
+          setVaultOpen(false);
+        } else if (drawerOpen) {
+          event.preventDefault();
+          setDrawerOpen(false);
+        } else if (openGroupId) {
+          event.preventDefault();
+          setOpenGroupId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [drawerOpen, openGroupId, paletteOpen, vaultOpen]);
+
+  const handleNavigate = useCallback((nextRoute: AppRoute, raceId?: string) => {
+    unlockAudio();
+    playUiTap();
     if (raceId) setFocusedRaceId(raceId);
     setRoute(nextRoute);
+    setOpenGroupId(null);
+    setDrawerOpen(false);
+  }, []);
+
+  const handlePaletteNavigate = useCallback(
+    (routeId: string) => {
+      if (VALID_ROUTES.has(routeId as AppRoute)) {
+        handleNavigate(routeId as AppRoute);
+      }
+    },
+    [handleNavigate],
+  );
+
+  const handleToggleMute = () => {
+    const nextMuted = toggleSoundMuted();
+    setMuted(nextMuted);
+    if (!nextMuted) {
+      unlockAudio();
+      playUiTap();
+    }
+    showToast(nextMuted ? 'Audio cues muted.' : 'Audio cues enabled.');
   };
 
   const handleCompleteSetup = (config: CharterSetupConfig) => {
+    const scenario = getScenarioById(config.scenarioId);
     const meta: CharterMeta = {
       governingBodyName: config.governingBodyName,
       archetype: config.archetype,
       startingEra: config.startingEra,
+      scenarioId: scenario.id,
       initialized: true,
     };
     writeCharterMeta(meta);
     setCharterMeta(meta);
     setShowWizard(false);
 
-    // Sync enabled disciplines into CommissionerContext.
-    resetNewSeason();
-    const desired = new Set(config.enabledDisciplines);
-    for (const d of [...activeDisciplines]) {
-      if (!desired.has(d)) toggleDiscipline(d);
-    }
+    // Atomically reset season with scenario starting overrides and selected disciplines.
+    resetNewSeason({
+      treasuryUsd: scenario.startingOverrides.treasuryUsd,
+      publicTrust: scenario.startingOverrides.publicTrust,
+      horseWelfareRating: scenario.startingOverrides.horseWelfareRating,
+      barnRaidIntensity: scenario.startingOverrides.barnRaidIntensity,
+      enabledDisciplines: config.enabledDisciplines,
+    });
     pushNewsItem({
       category: 'HERITAGE',
-      headline: `${config.governingBodyName} Ratified`,
-      body: `Era: ${config.startingEra} · Mandate: ${config.archetype} · ${config.enabledDisciplines.length} sanctioned disciplines.`,
+      headline: `${config.governingBodyName} Ratified (${scenario.title})`,
+      body: `Era: ${config.startingEra} · Mandate: ${config.archetype} · ${config.enabledDisciplines.length} sanctioned disciplines · Scenario: ${scenario.difficulty}.`,
     });
-    playTurfCue(soundEnabled, 'gavel');
-    showToast(`Charter ratified: ${config.governingBodyName}`);
+    unlockAudio();
+    playStewardGavel();
+    showToast(`Charter ratified: ${scenario.title}`);
   };
 
   const handleDownloadExport = () => {
@@ -225,7 +534,7 @@ const AppShell: React.FC = () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    playTurfCue(soundEnabled, 'save');
+    playSaveChime();
     showToast('Exported JSON charter snapshot.');
   };
 
@@ -237,7 +546,7 @@ const AppShell: React.FC = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
       const result = importSaveJson(content);
       if (result.ok) {
-        playTurfCue(soundEnabled, 'save');
+        playSaveChime();
         showToast('Imported charter save successfully.');
         setVaultOpen(false);
       } else {
@@ -260,81 +569,288 @@ const AppShell: React.FC = () => {
 
   const governingName = charterMeta.governingBodyName;
   const slots = listSaveSlots();
+  const activeGroup = findGroupForRoute(route);
+  const activeItem = findItemForRoute(route);
+  const isMoreMobileRoute = !MOBILE_PRIMARY_IDS.includes(route);
 
   return (
     <div className="min-h-screen bg-[#ede8dc] flex flex-col">
       {/* Persistent Top Heritage Navigation Bar */}
-      <nav className="sticky top-0 z-40 bg-[#091b13] text-[#f8f5ee] border-b border-[#c59b27]/60 shadow-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => handleNavigate('DASHBOARD')}
-            className="flex items-center gap-2 shrink-0 text-left"
-          >
-            <div className="h-8 w-8 rounded-lg border border-[#c59b27] bg-[#0f291e] flex items-center justify-center">
-              <Shield className="h-4 w-4 text-[#c59b27]" />
-            </div>
-            <div className="hidden sm:block leading-tight">
-              <p className="font-serif text-sm font-bold text-[#f8f5ee]">Turf &amp; Track</p>
-              <p className="font-mono text-[9px] text-[#ddb74b] uppercase">
-                S{seasonYear} · W{currentWeek}
-              </p>
-            </div>
-          </button>
+      <header className="sticky top-0 z-40 shadow-md">
+        <nav
+          aria-label="Primary Commissioner Navigation"
+          className="bg-[#091b13] text-[#f8f5ee] border-b border-[#c59b27]/60"
+        >
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+            {/* Brand Mark */}
+            <button
+              type="button"
+              onClick={() => handleNavigate('DASHBOARD')}
+              className="flex items-center gap-2 shrink-0 text-left group"
+            >
+              <div className="h-8 w-8 rounded-lg border border-[#c59b27] bg-[#0f291e] flex items-center justify-center group-hover:bg-[#1a4331] transition-colors">
+                <Shield className="h-4 w-4 text-[#c59b27]" />
+              </div>
+              <div className="leading-tight whitespace-nowrap">
+                <p className="font-serif text-sm font-bold text-[#f8f5ee]">Turf &amp; Track</p>
+                <p className="font-mono text-[9px] text-[#ddb74b] uppercase tabular-nums">
+                  S{seasonYear} · W{currentWeek}
+                </p>
+              </div>
+            </button>
 
-          {/* Desktop Navigation Tabs */}
-          <div className="hidden md:flex items-center gap-1">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = route === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavigate(item.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 font-mono text-xs font-bold transition-colors ${
-                    active
-                      ? 'bg-[#c59b27] text-[#0f291e]'
-                      : 'text-[#f8f5ee]/80 hover:bg-[#1a4331] hover:text-[#f8f5ee]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
+            {/* Desktop Grouped Executive Dropdowns */}
+            <div ref={navGroupsRef} className="hidden md:flex items-center gap-1.5">
+              {NAV_GROUPS.map((group) => {
+                const GroupIcon = group.icon;
+                const isOpen = openGroupId === group.id;
+                const isGroupActive = activeGroup.id === group.id;
+                return (
+                  <div key={group.id} className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={isOpen}
+                      onClick={() => {
+                        unlockAudio();
+                        playUiTap();
+                        setOpenGroupId((prev) => (prev === group.id ? null : group.id));
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 font-mono text-xs font-bold whitespace-nowrap shrink-0 transition-colors border ${
+                        isGroupActive
+                          ? 'bg-[#c59b27] text-[#0f291e] border-[#ddb74b]'
+                          : isOpen
+                          ? 'bg-[#1a4331] text-[#f8f5ee] border-[#c59b27]/60'
+                          : 'bg-transparent text-[#f8f5ee]/85 border-transparent hover:bg-[#1a4331] hover:text-[#f8f5ee]'
+                      }`}
+                    >
+                      <GroupIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{group.label}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {isOpen && (
+                      <div
+                        role="menu"
+                        aria-label={`${group.label} navigation menu`}
+                        className="absolute left-0 top-full mt-2 w-80 rounded-xl border-2 border-[#c59b27] bg-[#f8f5ee] text-[#1b2328] shadow-2xl overflow-hidden z-50"
+                      >
+                        <div className="bg-[#0f291e] px-4 py-2.5 border-b border-[#c59b27]/60">
+                          <p className="font-serif text-sm font-bold text-[#f8f5ee]">
+                            {group.label}
+                          </p>
+                          <p className="font-mono text-[10px] text-[#ddb74b] uppercase tracking-wide">
+                            {group.subtitle}
+                          </p>
+                        </div>
+                        <div className="p-1.5 space-y-0.5">
+                          {group.items.map((item) => {
+                            const ItemIcon = item.icon;
+                            const isActive = route === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => handleNavigate(item.id)}
+                                className={`w-full flex items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors ${
+                                  isActive
+                                    ? 'bg-[#0f291e] text-[#f8f5ee]'
+                                    : 'text-[#1b2328] hover:bg-[#e8e1d1]'
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 rounded-md p-1.5 shrink-0 border ${
+                                    isActive
+                                      ? 'border-[#c59b27] bg-[#1a4331] text-[#ddb74b]'
+                                      : 'border-[#d5ccba] bg-[#fffcf7] text-[#0f291e]'
+                                  }`}
+                                >
+                                  <ItemIcon className="h-3.5 w-3.5" />
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center justify-between gap-2">
+                                    <span className="font-serif text-sm font-bold truncate">
+                                      {item.label}
+                                    </span>
+                                    {isActive && (
+                                      <span className="font-mono text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#c59b27] text-[#0f291e] font-bold shrink-0">
+                                        Active
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`block text-[11px] leading-snug mt-0.5 ${
+                                      isActive ? 'text-[#f8f5ee]/75' : 'text-[#4f5752]'
+                                    }`}
+                                  >
+                                    {item.description}
+                                  </span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Right Utility Controls */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudio();
+                  playUiTap();
+                  setOpenGroupId(null);
+                  setDrawerOpen(false);
+                  setPaletteOpen(true);
+                }}
+                aria-label="Open quick jump command palette"
+                title="Quick Jump (Cmd/Ctrl + K)"
+                className="inline-flex items-center gap-2 rounded-lg border border-[#c59b27]/50 bg-[#1b2328] px-2.5 sm:px-3 py-1.5 font-mono text-[11px] text-[#f8f5ee]/90 hover:border-[#ddb74b] hover:bg-[#1a4331] transition-colors whitespace-nowrap"
+              >
+                <Search className="h-3.5 w-3.5 text-[#ddb74b] shrink-0" />
+                <span className="hidden lg:inline text-[#f8f5ee]/75">Jump…</span>
+                <kbd className="hidden sm:inline-block rounded border border-[#c59b27]/40 bg-[#091b13] px-1.5 py-0.5 text-[9px] font-bold text-[#ddb74b]">
+                  ⌘K
+                </kbd>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? 'Unmute audio cues' : 'Mute audio cues'}
+                aria-pressed={!muted}
+                title={muted ? 'Audio muted (click to unmute)' : 'Audio enabled (click to mute)'}
+                className={`rounded-lg border p-2 transition-colors ${
+                  muted
+                    ? 'border-[#8b2635]/60 bg-[#2b1418] text-[#f0a3ad] hover:bg-[#3d1c22]'
+                    : 'border-[#f8f5ee]/20 bg-[#0f291e] text-[#ddb74b] hover:bg-[#1a4331]'
+                }`}
+              >
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudio();
+                  playUiTap();
+                  setOpenGroupId(null);
+                  setVaultOpen(true);
+                }}
+                aria-label={`Open Save Vault (Active Slot ${activeSlot})`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#c59b27]/70 bg-[#0f291e] px-2.5 sm:px-3 py-1.5 font-mono text-[11px] font-bold text-[#ddb74b] hover:bg-[#1a4331] whitespace-nowrap transition-colors"
+              >
+                <Save className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline tabular-nums">Slot {activeSlot}</span>
+              </button>
+            </div>
           </div>
+        </nav>
 
-          {/* Right Utilities */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((s) => !s)}
-              aria-label="Toggle audio cues"
-              className="rounded-lg border border-[#f8f5ee]/20 p-2 text-[#ddb74b] hover:bg-[#1a4331]"
-            >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setVaultOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#c59b27]/70 bg-[#0f291e] px-3 py-1.5 font-mono text-[11px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Slot {activeSlot}</span>
-            </button>
+        {/* Slim Telemetry Breadcrumb & Keyboard Shortcut Hint Strip (Desktop) */}
+        <div className="hidden md:block bg-[#1b2328] text-[#f8f5ee]/85 border-b border-[#c59b27]/35">
+          <div className="max-w-7xl mx-auto px-6 h-7 flex items-center justify-between gap-4 font-mono text-[10px]">
+            <div className="flex items-center gap-2 min-w-0 truncate">
+              <span className="text-[#ddb74b] uppercase tracking-wider shrink-0">
+                {governingName}
+              </span>
+              <span className="text-[#f8f5ee]/35">/</span>
+              <span className="text-[#f8f5ee]/70 shrink-0">{activeGroup.label}</span>
+              <span className="text-[#f8f5ee]/35">/</span>
+              <span className="text-[#f8f5ee] font-bold truncate">{activeItem.label}</span>
+            </div>
+            <div className="flex items-center gap-3 shrink-0 text-[#f8f5ee]/65">
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-[#c59b27]/40 bg-[#091b13] px-1 py-px text-[9px] text-[#ddb74b]">
+                  ⌘/Ctrl+K
+                </kbd>
+                <span>Jump</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-[#c59b27]/40 bg-[#091b13] px-1 py-px text-[9px] text-[#ddb74b]">
+                  Space
+                </kbd>
+                <span>Race Play/Pause</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-[#c59b27]/40 bg-[#091b13] px-1 py-px text-[9px] text-[#ddb74b]">
+                  Esc
+                </kbd>
+                <span>Close</span>
+              </span>
+            </div>
           </div>
         </div>
-      </nav>
+      </header>
+
+      {/* Explicit Storage / Serialization Error Banner */}
+      {storageError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="bg-[#5f1621] text-[#f8f5ee] border-b-2 border-[#c59b27] px-4 py-2.5 shadow-md"
+        >
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="h-4 w-4 text-[#ddb74b] shrink-0" />
+              <p className="font-mono text-[11px] font-bold leading-snug">
+                {storageError}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadExport}
+                className="rounded-md border border-[#ddb74b]/70 bg-[#0f291e] px-2.5 py-1 font-mono text-[10px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
+              >
+                Export JSON
+              </button>
+              <button
+                type="button"
+                onClick={clearStorageError}
+                aria-label="Dismiss storage error banner"
+                className="rounded-md border border-[#f8f5ee]/25 p-1 hover:bg-[#7d2130]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
-      <div className="flex-1 pb-16 md:pb-0">
+      <main className="flex-1 pb-20 md:pb-0">
         {route === 'DASHBOARD' && (
           <DashboardView
             governingBodyName={governingName}
+            scenarioId={
+              isValidScenarioId(charterMeta.scenarioId)
+                ? charterMeta.scenarioId
+                : 'SANDBOX_STEWARD'
+            }
             onNavigateToRace={(raceId) => handleNavigate('RACE_DAY', raceId)}
+            onNavigateRoute={(target) => handleNavigate(target.routeId, target.raceId)}
+            onNavigateToInboxTarget={(tab, entityId) => {
+              if (VALID_ROUTES.has(tab as AppRoute)) {
+                handleNavigate(
+                  tab as AppRoute,
+                  tab === 'RACE_DAY' ? entityId ?? undefined : undefined
+                );
+              }
+            }}
             onOpenInquiries={() => handleNavigate('RACE_DAY')}
             onOpenCourses={() => handleNavigate('REGISTRY')}
+            onChangeScenario={() => setShowWizard(true)}
           />
         )}
         {route === 'RACE_DAY' && (
@@ -352,18 +868,27 @@ const AppShell: React.FC = () => {
         {route === 'ACADEMY_WORKS' && <AcademyAndCapitalView />}
         {route === 'AFTERCARE_ALMANAC' && <AftercareAndAlmanacView />}
         {route === 'OPERATIONS' && <OperationsView />}
+        {route === 'HOSPITALITY_LAB' && <HospitalityAndLabView />}
+        {route === 'LABOR_BOOKIES' && <LaborAndFixedOddsView />}
+        {route === 'FILM_WEATHER' && <FilmRoomAndWeatherView />}
+        {route === 'RECIPROCITY_POOLS' && <ReciprocityAndExoticsView />}
         {route === 'MEDIA_INTEGRITY' && <BroadcastIntegrityView />}
         {route === 'CALENDAR' && (
           <CalendarView onSelectRace={(raceId) => handleNavigate('RACE_DAY', raceId)} />
         )}
         {route === 'REGISTRY' && <RegistryView />}
         {route === 'ARCHIVE' && <LegacyArchive />}
+        {route === 'WORLD_CUP_NAMING' && <WorldCupAndNamingView />}
+        {route === 'SUMMIT_PRESS' && <SummitAndPressView />}
         {route === 'GOVERNANCE' && <RulebookReportView />}
-      </div>
+      </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#091b13] border-t border-[#c59b27]/60 flex items-center justify-between overflow-x-auto py-1.5 px-1 gap-0.5">
-        {NAV_ITEMS.map((item) => {
+      {/* Compact Mobile Sticky Bottom Bar (4 Primary Anchors + More Drawer) */}
+      <nav
+        aria-label="Mobile Quick Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[#091b13] border-t border-[#c59b27]/60 grid grid-cols-5 items-center py-1.5 px-1 shadow-lg"
+      >
+        {MOBILE_PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = route === item.id;
           return (
@@ -371,16 +896,147 @@ const AppShell: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className={`flex flex-col items-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-mono shrink-0 whitespace-nowrap ${
-                active ? 'text-[#c59b27] font-bold' : 'text-[#f8f5ee]/65'
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 font-mono text-[10px] min-h-[48px] transition-colors ${
+                active ? 'text-[#ddb74b] font-bold bg-[#0f291e]' : 'text-[#f8f5ee]/70'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{item.label}</span>
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate max-w-full px-0.5">{item.shortLabel}</span>
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => {
+            unlockAudio();
+            playUiTap();
+            setDrawerOpen(true);
+          }}
+          aria-expanded={drawerOpen}
+          aria-controls="mobile-nav-drawer"
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 font-mono text-[10px] min-h-[48px] transition-colors ${
+            drawerOpen || isMoreMobileRoute
+              ? 'text-[#ddb74b] font-bold bg-[#0f291e]'
+              : 'text-[#f8f5ee]/70'
+          }`}
+        >
+          <Menu className="h-4 w-4 shrink-0" />
+          <span>More</span>
+        </button>
       </nav>
+
+      {/* Mobile Slide-Over Grouped Navigation Drawer */}
+      {drawerOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex justify-end bg-black/75"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Commissioner Directory Drawer"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <aside
+            id="mobile-nav-drawer"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs h-full bg-[#f8f5ee] text-[#1b2328] border-l-2 border-[#c59b27] shadow-2xl flex flex-col"
+          >
+            <div className="bg-[#0f291e] text-[#f8f5ee] px-4 py-4 border-b border-[#c59b27] flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <p className="font-mono text-[10px] uppercase tracking-widest text-[#ddb74b] truncate">
+                  {governingName}
+                </p>
+                <h2 className="font-serif text-lg font-bold">Executive Directory</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close directory drawer"
+                className="rounded-lg border border-[#f8f5ee]/25 p-2 hover:bg-[#1a4331]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-[#1b2328] border-b border-[#c59b27]/40 flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setPaletteOpen(true);
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg border border-[#c59b27]/60 bg-[#091b13] px-3 py-2 font-mono text-xs font-bold text-[#ddb74b]"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Quick Jump
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-mono text-xs font-bold ${
+                  muted
+                    ? 'border-[#8b2635]/60 bg-[#2b1418] text-[#f0a3ad]'
+                    : 'border-[#c59b27]/40 bg-[#0f291e] text-[#ddb74b]'
+                }`}
+              >
+                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                {muted ? 'Muted' : 'Audio'}
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-4">
+              {NAV_GROUPS.map((group) => {
+                const GroupIcon = group.icon;
+                return (
+                  <section key={group.id} aria-label={group.label}>
+                    <div className="flex items-center gap-2 px-1 pb-1.5 mb-1 border-b border-[#d5ccba]">
+                      <GroupIcon className="h-3.5 w-3.5 text-[#8c6b14]" />
+                      <h3 className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#0f291e]">
+                        {group.label}
+                      </h3>
+                    </div>
+                    <div className="space-y-1">
+                      {group.items.map((item) => {
+                        const ItemIcon = item.icon;
+                        const isActive = route === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleNavigate(item.id)}
+                            className={`w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors min-h-[48px] ${
+                              isActive
+                                ? 'bg-[#0f291e] text-[#f8f5ee] border border-[#c59b27]'
+                                : 'bg-[#fffcf7] text-[#1b2328] border border-[#e0d8c8] hover:bg-[#e8e1d1]'
+                            }`}
+                          >
+                            <ItemIcon
+                              className={`h-4 w-4 shrink-0 ${
+                                isActive ? 'text-[#ddb74b]' : 'text-[#0f291e]'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-serif text-sm font-bold truncate">
+                                {item.label}
+                              </p>
+                              <p
+                                className={`text-[10px] truncate ${
+                                  isActive ? 'text-[#f8f5ee]/70' : 'text-[#4f5752]'
+                                }`}
+                              >
+                                {item.description}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+      )}
 
       {/* Save-Slot Vault Modal */}
       {vaultOpen && (
@@ -389,8 +1045,12 @@ const AppShell: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Save-Slot Vault"
+          onClick={() => setVaultOpen(false)}
         >
-          <div className="w-full max-w-lg rounded-2xl border-2 border-[#c59b27] bg-[#f8f5ee] text-[#1c201e] shadow-2xl overflow-hidden">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border-2 border-[#c59b27] bg-[#f8f5ee] text-[#1c201e] shadow-2xl overflow-hidden"
+          >
             <div className="bg-[#0f291e] px-5 py-4 border-b border-[#c59b27] flex items-center justify-between text-[#f8f5ee]">
               <div>
                 <p className="font-mono text-[10px] uppercase tracking-widest text-[#ddb74b]">
@@ -401,6 +1061,7 @@ const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setVaultOpen(false)}
+                aria-label="Close save vault"
                 className="rounded-lg border border-[#f8f5ee]/25 p-1.5 hover:bg-[#1a4331]"
               >
                 <X className="h-4 w-4" />
@@ -425,7 +1086,7 @@ const AppShell: React.FC = () => {
                           <span className="font-mono text-[10px] text-[#8c6b14]">(ACTIVE)</span>
                         )}
                       </p>
-                      <p className="font-mono text-[11px] text-[#4f5752]">
+                      <p className="font-mono text-[11px] text-[#4f5752] tabular-nums">
                         {slot.exists
                           ? `S${slot.seasonYear} W${slot.currentWeek} · ${formatUsdCompact(slot.treasury)} · Trust ${slot.publicTrust}`
                           : 'Empty Slot'}
@@ -435,9 +1096,14 @@ const AppShell: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          saveToSlot(slot.slot as SaveSlotId);
-                          playTurfCue(soundEnabled, 'save');
-                          showToast(`Saved to Slot ${slot.slot}.`);
+                          const res = saveToSlot(slot.slot as SaveSlotId);
+                          if (res.ok) {
+                            playSaveChime();
+                            showToast(`Saved to Slot ${slot.slot}.`);
+                          } else {
+                            showToast(res.error ?? `Failed to save Slot ${slot.slot}.`);
+                          }
+                          setVaultVersion((v) => v + 1);
                         }}
                         className="rounded-lg bg-[#0f291e] px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#ddb74b]"
                       >
@@ -448,7 +1114,7 @@ const AppShell: React.FC = () => {
                         disabled={!slot.exists}
                         onClick={() => {
                           if (loadFromSlot(slot.slot as SaveSlotId)) {
-                            playTurfCue(soundEnabled, 'save');
+                            playSaveChime();
                             showToast(`Loaded Slot ${slot.slot}.`);
                             setVaultOpen(false);
                           }
@@ -462,6 +1128,8 @@ const AppShell: React.FC = () => {
                           type="button"
                           onClick={() => {
                             deleteSlot(slot.slot as SaveSlotId);
+                            playUiTap();
+                            setVaultVersion((v) => v + 1);
                             showToast(`Cleared Slot ${slot.slot}.`);
                           }}
                           className="rounded-lg border border-[#8b2635]/40 p-1.5 text-[#8b2635] hover:bg-[#f7e4e7]"
@@ -517,12 +1185,24 @@ const AppShell: React.FC = () => {
         </div>
       )}
 
+      {/* Cmd/Ctrl+K Command Palette Modal */}
+      <CommandPaletteModal
+        isOpen={paletteOpen}
+        navOptions={commandPaletteOptions}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={handlePaletteNavigate}
+      />
+
       {/* Global Active Crisis Modal */}
       <CrisisModal />
 
       {/* Transient Status Toast */}
       {toast && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl border border-[#c59b27] bg-[#0f291e] px-4 py-2.5 font-mono text-xs font-bold text-[#ddb74b] shadow-xl">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl border border-[#c59b27] bg-[#0f291e] px-4 py-2.5 font-mono text-xs font-bold text-[#ddb74b] shadow-xl"
+        >
           {toast}
         </div>
       )}

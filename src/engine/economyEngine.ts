@@ -12,9 +12,27 @@ import {
 } from './academyCapitalEngine';
 import { computeAggregateRulebookModifiers } from './auditAndReportEngine';
 import { computeCapHandleMultiplier } from './integrityMediaEngine';
+import { computeExoticPoolMetrics } from './reciprocityExoticsEngine';
+import {
+  computeWeeklyHospitalityRevenue,
+  type RaceAttendanceSnapshot,
+} from './hospitalityAntiDopingEngine';
+import { computeToteBookieSplit } from './laborFixedOddsEngine';
+import { computeWeeklyNamingRightsRevenue } from './worldCupNamingEngine';
+import type { NamingRightsAsset } from '../types/worldCupAndNaming';
 import type { AftercareEndowmentState } from '../types/aftercareAndAlmanac';
 import type { TrackCapitalProject } from '../types/academyAndCapital';
 import type { RulebookPolicy } from '../types/governanceAudit';
+import type { ExoticPoolConfig } from '../types/reciprocityAndExotics';
+import type { RegionalWeatherFront } from '../types/filmRoomAndWeather';
+import type {
+  MarqueeSponsorDeal,
+  VenueHospitalityProfile,
+} from '../types/hospitalityAndAntiDoping';
+import type {
+  FixedOddsOperator,
+  ToteBookieSplitSnapshot,
+} from '../types/laborAndFixedOdds';
 import type {
   BroadcastPartner,
   PostTimeSlot,
@@ -72,6 +90,14 @@ export interface WeeklyFinancialReport {
   leagueCommissionRevenue: number;
   simulcastRevenue: number;
   salesCommissionRevenue: number;
+  exoticTotalHandle: number;
+  exoticTakeoutRevenue: number;
+  hospitalityRevenueUsd: number;
+  sponsorRevenueUsd: number;
+  hospitalitySnapshots?: RaceAttendanceSnapshot[];
+  sourceMarketFeesRevenueUsd: number;
+  toteBookieSnapshot?: ToteBookieSplitSnapshot | null;
+  namingRightsRevenueUsd: number;
   trackMaintenanceCost: number;
   capitalConstructionCost: number;
   aftercareContributionCost: number;
@@ -99,6 +125,12 @@ export interface WeeklyEconomyInput {
   auctionCommissionRevenue?: number;
   capitalProjects?: TrackCapitalProject[];
   aftercareEndowment?: AftercareEndowmentState;
+  exoticPools?: ExoticPoolConfig[];
+  venueHospitality?: VenueHospitalityProfile[];
+  marqueeSponsors?: MarqueeSponsorDeal[];
+  weatherFronts?: RegionalWeatherFront[];
+  fixedOddsOperators?: FixedOddsOperator[];
+  namingAssets?: NamingRightsAsset[];
 }
 
 export const DEFAULT_TAKEOUT_POLICY: TakeoutPolicy = {
@@ -519,10 +551,53 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
         : 0
     )
   );
+  const exoticMetrics = computeExoticPoolMetrics(totalHandle, input.exoticPools);
+  const exoticTotalHandle = roundCurrency(exoticMetrics.exoticTotalHandle);
+  const exoticTakeoutRevenue = roundCurrency(exoticMetrics.exoticTakeoutRevenue);
+  const exoticLeagueCommission = roundCurrency(exoticTakeoutRevenue * DEFAULT_TAKEOUT_POLICY.leagueAdminPct);
+
+  const hospitalityResult = computeWeeklyHospitalityRevenue({
+    weekRaces: sanctionedRaces,
+    racecourses: input.racecourses,
+    venueHospitality: input.venueHospitality,
+    marqueeSponsors: input.marqueeSponsors,
+    week: input.week,
+    exoticPools: input.exoticPools,
+    weatherFronts: input.weatherFronts,
+    publicTrust: input.publicTrust,
+  });
+  const hospitalityRevenueUsd = hospitalityResult.gateAndHospitalityRevenueUsd;
+  const sponsorRevenueUsd = hospitalityResult.sponsorRevenueUsd;
+  // League collects 25% of on-track hospitality/gate margin plus marquee sponsor fees.
+  const hospitalityLeagueShare = roundCurrency(hospitalityRevenueUsd * 0.25);
+
+  const toteBookie = computeToteBookieSplit({
+    seasonYear: input.seasonYear,
+    week: input.week,
+    grossPariMutuelHandleUsd: totalHandle,
+    fixedOddsOperators: input.fixedOddsOperators,
+    takeoutRate: effectiveTakeoutRate || DEFAULT_TAKEOUT_POLICY.baseTakeoutRate,
+  });
+  const sourceMarketFeesRevenueUsd = toteBookie.sourceMarketFeesCollectedUsd;
+  // League retains 48% of source-market fee receipts (52% supports purses).
+  const fixedOddsLeagueShare = roundCurrency(sourceMarketFeesRevenueUsd * 0.48);
+  const namingRightsRevenueUsd = computeWeeklyNamingRightsRevenue(input.namingAssets);
+
   const aftercareContributionCost = roundCurrency(
-    computeWeeklyAftercareTakeoutContribution(totalTakeoutRevenue, input.aftercareEndowment)
+    computeWeeklyAftercareTakeoutContribution(
+      totalTakeoutRevenue + exoticTakeoutRevenue,
+      input.aftercareEndowment
+    )
   );
-  const leagueTotalInflow = leagueCommissionRevenue + simulcastRevenue + salesCommissionRevenue;
+  const leagueTotalInflow =
+    leagueCommissionRevenue +
+    simulcastRevenue +
+    salesCommissionRevenue +
+    exoticLeagueCommission +
+    hospitalityLeagueShare +
+    sponsorRevenueUsd +
+    fixedOddsLeagueShare +
+    namingRightsRevenueUsd;
   const leagueTotalOutflow =
     trackMaintenanceCost * 0.32 +
     regulatoryOperatingCost +
@@ -536,6 +611,31 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
   } else {
     summaryNotes.push(
       `${sanctionedRaces.length} sanctioned race(s) drew ${formatUsdCompact(totalHandle)} estimated handle.`
+    );
+  }
+  if (namingRightsRevenueUsd > 0) {
+    summaryNotes.push(
+      `Naming-rights title partners contributed ${formatUsdCompact(namingRightsRevenueUsd)} this week.`
+    );
+  }
+  if (sourceMarketFeesRevenueUsd > 0) {
+    summaryNotes.push(
+      `Fixed-odds books paid ${formatUsdCompact(sourceMarketFeesRevenueUsd)} source-market fees (net purse delta ${formatUsdCompact(toteBookie.netPurseFundingDeltaUsd)}).`
+    );
+  }
+  if (exoticTotalHandle > 0) {
+    summaryNotes.push(
+      `Exotic pools added ${formatUsdCompact(exoticTotalHandle)} handle (Pick 6 boost ${exoticMetrics.pick6CarryoverBoost.toFixed(2)}×).`
+    );
+  }
+  if (hospitalityRevenueUsd > 0) {
+    summaryNotes.push(
+      `On-track gate & F&B generated ${formatUsdCompact(hospitalityRevenueUsd)} (${formatUsdCompact(hospitalityLeagueShare)} league share).`
+    );
+  }
+  if (sponsorRevenueUsd > 0) {
+    summaryNotes.push(
+      `Marquee sponsor title fees credited ${formatUsdCompact(sponsorRevenueUsd)}.`
     );
   }
   if (salesCommissionRevenue > 0) {
@@ -576,6 +676,14 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
     leagueCommissionRevenue,
     simulcastRevenue,
     salesCommissionRevenue,
+    exoticTotalHandle,
+    exoticTakeoutRevenue,
+    hospitalityRevenueUsd,
+    sponsorRevenueUsd,
+    hospitalitySnapshots: hospitalityResult.snapshots,
+    sourceMarketFeesRevenueUsd,
+    toteBookieSnapshot: toteBookie.snapshot,
+    namingRightsRevenueUsd,
     trackMaintenanceCost,
     capitalConstructionCost,
     aftercareContributionCost,

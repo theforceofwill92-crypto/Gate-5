@@ -9,11 +9,42 @@
 
 import type { WeeklyFinancialReport } from './economyEngine';
 import {
+  computeFixedOddsIntegrityFeedBonus,
+  computeReciprocityIntegrityBonus,
   createDefaultWageringCaps,
   createStarterBroadcastPartners,
   createStarterIntegrityData,
   createStarterPostTimeSlots,
 } from './integrityMediaEngine';
+import {
+  createStarterPrecedentLog,
+  generateSeasonalWeatherFronts,
+} from './filmRoomWeatherEngine';
+import {
+  createStarterExoticPools,
+  createStarterLicenseRequests,
+  createStarterReciprocityTreaties,
+} from './reciprocityExoticsEngine';
+import {
+  createStarterBioPassports,
+  createStarterMarqueeSponsors,
+  createStarterVenueHospitality,
+  syncBioPassports,
+} from './hospitalityAntiDopingEngine';
+import {
+  createStarterFixedOddsOperators,
+  createStarterLaborGuilds,
+} from './laborFixedOddsEngine';
+import {
+  computeSummitIntegrityBonus,
+  conveneAnnualSummitResolutions,
+  createStarterPressSessions,
+} from './summitPressEngine';
+import {
+  createStarterNamingAssets,
+  createStarterNamingBids,
+  createStarterWorldCupStandings,
+} from './worldCupNamingEngine';
 import {
   createStarterShipments,
   createStarterSyndicates,
@@ -98,6 +129,44 @@ import type {
   TrackRecordEntry,
   TripleCrownLedgerEntry,
 } from '../types/renewalsAndRecords';
+import type {
+  PrecedentRulingEntry,
+  ProtestHearingCase,
+  RegionalWeatherFront,
+  SurfaceSwitchOrder,
+} from '../types/filmRoomAndWeather';
+import type {
+  CarryoverSnapshot,
+  CrossBorderLicenseRequest,
+  ExoticPoolConfig,
+  ReciprocityTreaty,
+} from '../types/reciprocityAndExotics';
+import type {
+  AntiDopingSample,
+  BiologicalPassport,
+  MarqueeSponsorDeal,
+  VenueHospitalityProfile,
+} from '../types/hospitalityAndAntiDoping';
+import type {
+  FixedOddsOperator,
+  LaborGuildState,
+  ToteBookieSplitSnapshot,
+} from '../types/laborAndFixedOdds';
+import type {
+  PressConferenceSession,
+  SummitResolution,
+} from '../types/summitAndPress';
+import type {
+  NamingRightsAsset,
+  NamingRightsBid,
+  RegionalCupStanding,
+} from '../types/worldCupAndNaming';
+import type { WeeklyExecutiveSnapshot } from '../types/executiveInbox';
+import {
+  createBaselineExecutiveSnapshot,
+  formatExecutiveWeekLabel,
+  MAX_EXECUTIVE_HISTORY_WEEKS,
+} from './executiveInboxEngine';
 
 export const POLICY_CATEGORY_LABELS: Record<PolicyCategory, string> = {
   MEDICATION: 'Therapeutic Medication',
@@ -343,6 +412,11 @@ export interface GenerateReportCardInput {
   priorReportCard?: SeasonReportCard | null;
   aftercarePlacements?: AftercarePlacement[];
   sanctuaries?: SanctuaryFacility[];
+  reciprocityTreaties?: ReciprocityTreaty[];
+  licenseRequests?: CrossBorderLicenseRequest[];
+  fixedOddsOperators?: FixedOddsOperator[];
+  summitResolutions?: SummitResolution[];
+  pressBoardConfidenceDelta?: number;
 }
 
 /** Computes a complete SeasonReportCard evaluating all 4 governance pillars. */
@@ -375,6 +449,27 @@ export function generateSeasonReportCard(input: GenerateReportCardInput): Season
   const cawPolicy = rulebookPolicies.find((p) => p.category === 'CAW_WAGERING');
   const integrityPolicyBonus =
     cawPolicy?.strictness === 'STRICT' ? 6 : cawPolicy?.strictness === 'LENIENT' ? -5 : 0;
+  const treaties = input.reciprocityTreaties ?? [];
+  const licRequests = input.licenseRequests ?? [];
+  const mutualBanRatio =
+    treaties.length > 0
+      ? treaties.filter((t) => t.mutualBanEnforcement).length / treaties.length
+      : 0.7;
+  const enforcedBansCount = licRequests.filter((r) => r.status === 'DENIED_RECIPROCITY').length;
+  const temporaryStaysCount = licRequests.filter((r) => r.status === 'TEMPORARY_STAY').length;
+  const reciprocityBonus = computeReciprocityIntegrityBonus({
+    mutualBanRatio,
+    enforcedBansCount,
+    temporaryStaysCount,
+  });
+  const activeBookies = (input.fixedOddsOperators ?? []).filter(
+    (op) => op.licenseStatus !== 'SUSPENDED'
+  );
+  const feedBonus = computeFixedOddsIntegrityFeedBonus({
+    activeOperatorsCount: activeBookies.length,
+    subscribedCount: activeBookies.filter((op) => op.integrityFeedSubscribed).length,
+  });
+  const summitBonus = computeSummitIntegrityBonus(input.summitResolutions);
   const integrityScore = Math.round(
     clamp(
       publicTrust * 0.65 +
@@ -382,7 +477,10 @@ export function generateSeasonReportCard(input: GenerateReportCardInput): Season
         sanctionedCases * 4 -
         openCases * 8 -
         openAlerts * 2.5 +
-        integrityPolicyBonus,
+        integrityPolicyBonus +
+        reciprocityBonus +
+        feedBonus +
+        summitBonus,
       15,
       100
     )
@@ -496,7 +594,8 @@ export function generateSeasonReportCard(input: GenerateReportCardInput): Season
     clamp(
       avgPillarScore * 0.65 +
         avgSyndicateSat * 0.25 +
-        (netTreasuryDelta >= 0 ? 8 : -6),
+        (netTreasuryDelta >= 0 ? 8 : -6) +
+        safeNumber(input.pressBoardConfidenceDelta, 0),
       0,
       100
     )
@@ -562,6 +661,29 @@ export interface AuditedStateCollections {
   aftercarePlacements: AftercarePlacement[];
   aftercareEndowment: AftercareEndowmentState;
   rivalBenchmarks: RivalCommissionerBenchmark[];
+  protestCases: ProtestHearingCase[];
+  precedentLog: PrecedentRulingEntry[];
+  weatherFronts: RegionalWeatherFront[];
+  surfaceSwitches: SurfaceSwitchOrder[];
+  reciprocityTreaties: ReciprocityTreaty[];
+  licenseRequests: CrossBorderLicenseRequest[];
+  exoticPools: ExoticPoolConfig[];
+  carryoverHistory: CarryoverSnapshot[];
+  venueHospitality: VenueHospitalityProfile[];
+  marqueeSponsors: MarqueeSponsorDeal[];
+  bioPassports: BiologicalPassport[];
+  dopingSamples: AntiDopingSample[];
+  barnRaidIntensity: number;
+  laborGuilds: LaborGuildState[];
+  fixedOddsOperators: FixedOddsOperator[];
+  toteBookieSnapshots: ToteBookieSplitSnapshot[];
+  summitResolutions: SummitResolution[];
+  pressSessions: PressConferenceSession[];
+  boardConfidenceOffset: number;
+  worldCupStandings: RegionalCupStanding[];
+  namingAssets: NamingRightsAsset[];
+  namingBids: NamingRightsBid[];
+  executiveHistory: WeeklyExecutiveSnapshot[];
   diagnostics: DiagnosticCheckResult[];
 }
 
@@ -849,15 +971,37 @@ export function runSaveStateMigrationAndAudit(
       : createStarterPostTimeSlots(schedule, racecourses, broadcastPartners);
 
   const starterIntegrity = createStarterIntegrityData(schedule, horses);
-  const oddsAlerts: OddsDriftAlert[] = Array.isArray(raw.oddsAlerts)
+  const rawOddsAlerts = Array.isArray(raw.oddsAlerts)
     ? (raw.oddsAlerts as OddsDriftAlert[])
     : starterIntegrity.oddsAlerts;
-  const integrityCases: IntegrityCase[] = Array.isArray(raw.integrityCases)
-    ? (raw.integrityCases as IntegrityCase[]).map((c) => ({
-        ...c,
-        evidenceScore: Math.round(clamp(safeNumber(c.evidenceScore, 50), 0, 100)),
-      }))
+  const oddsAlerts: OddsDriftAlert[] = rawOddsAlerts
+    .filter((a) => raceIds.has(a.raceId))
+    .map((a) => ({
+      ...a,
+      morningLineOdds: round3(Math.max(1.01, safeNumber(a.morningLineOdds, 2))),
+      closingOdds: round3(Math.max(1.01, safeNumber(a.closingOdds, 2))),
+      driftRatio: round3(clamp(safeNumber(a.driftRatio, 1), 0.1, 10)),
+    }));
+  const droppedOddsAlerts = Array.isArray(raw.oddsAlerts)
+    ? rawOddsAlerts.length - oddsAlerts.length
+    : 0;
+
+  const rawIntegrityCases = Array.isArray(raw.integrityCases)
+    ? (raw.integrityCases as IntegrityCase[])
     : starterIntegrity.integrityCases;
+  let repairedIntegrityCases = 0;
+  const integrityCases: IntegrityCase[] = rawIntegrityCases.map((c) => {
+    const validRace = !c.raceId || raceIds.has(c.raceId);
+    if (!validRace) repairedIntegrityCases += 1;
+    const rawEvidence = safeNumber(c.evidenceScore, 50);
+    const evidenceScore = Math.round(clamp(rawEvidence, 0, 100));
+    if (evidenceScore !== c.evidenceScore) repairedIntegrityCases += 1;
+    return {
+      ...c,
+      raceId: validRace ? c.raceId : schedule[0]?.id ?? c.raceId,
+      evidenceScore,
+    };
+  });
 
   const mediaBackfilled =
     !Array.isArray(raw.wageringCaps) ||
@@ -868,11 +1012,17 @@ export function runSaveStateMigrationAndAudit(
   diagnostics.push({
     key: 'integrity_media',
     label: 'Integrity Surveillance & Media Partners',
-    status: mediaBackfilled || orphanSlotPartnerCount > 0 ? 'REPAIRED' : 'OK',
+    status:
+      mediaBackfilled ||
+      orphanSlotPartnerCount > 0 ||
+      droppedOddsAlerts > 0 ||
+      repairedIntegrityCases > 0
+        ? 'REPAIRED'
+        : 'OK',
     detail: mediaBackfilled
       ? 'Backfilled missing integrity/media arrays with canonical defaults.'
-      : orphanSlotPartnerCount > 0
-        ? `Re-linked ${orphanSlotPartnerCount} post-time slot(s) with orphaned partnerId references.`
+      : orphanSlotPartnerCount > 0 || droppedOddsAlerts > 0 || repairedIntegrityCases > 0
+        ? `Re-linked ${orphanSlotPartnerCount} slot partner ref(s), pruned ${droppedOddsAlerts} orphan alert(s), repaired ${repairedIntegrityCases} case field(s).`
         : `${broadcastPartners.length} partners, ${postTimeSlots.length} slots, ${integrityCases.length} case(s) OK.`,
   });
 
@@ -1157,12 +1307,19 @@ export function runSaveStateMigrationAndAudit(
       : createStarterSanctuaries();
 
   const sanctIds = new Set(sanctuaries.map((s) => s.id));
+  let repairedPlacements = 0;
   const aftercarePlacements: AftercarePlacement[] = Array.isArray(raw.aftercarePlacements)
-    ? (raw.aftercarePlacements as AftercarePlacement[]).map((p) => ({
-        ...p,
-        facilityId: p.facilityId && sanctIds.has(p.facilityId) ? p.facilityId : null,
-        grantAllocatedUsd: Math.max(0, Math.round(safeNumber(p.grantAllocatedUsd, 0))),
-      }))
+    ? (raw.aftercarePlacements as AftercarePlacement[]).map((p) => {
+        const validFacility = !p.facilityId || sanctIds.has(p.facilityId);
+        if (!validFacility) repairedPlacements += 1;
+        const grantAllocatedUsd = Math.max(0, Math.round(safeNumber(p.grantAllocatedUsd, 0)));
+        if (grantAllocatedUsd !== p.grantAllocatedUsd) repairedPlacements += 1;
+        return {
+          ...p,
+          facilityId: validFacility ? p.facilityId : null,
+          grantAllocatedUsd,
+        };
+      })
     : [];
 
   const defaultEndowment = createStarterAftercareEndowment();
@@ -1202,10 +1359,429 @@ export function runSaveStateMigrationAndAudit(
   diagnostics.push({
     key: 'aftercare_almanac',
     label: 'Aftercare Endowment & Historical Almanac',
-    status: aftercareBackfilled ? 'REPAIRED' : 'OK',
+    status: aftercareBackfilled || repairedPlacements > 0 ? 'REPAIRED' : 'OK',
     detail: aftercareBackfilled
       ? 'Initialized missing regional sanctuaries, aftercare endowment, placements, or rival benchmarks.'
-      : `${sanctuaries.length} sanctuaries, ${aftercarePlacements.length} placement(s), ${rivalBenchmarks.length} rival benchmarks OK.`,
+      : repairedPlacements > 0
+        ? `Repaired ${repairedPlacements} aftercare placement link(s) or non-finite grant value(s).`
+        : `${sanctuaries.length} sanctuaries, ${aftercarePlacements.length} placement(s), ${rivalBenchmarks.length} rival benchmarks OK.`,
+  });
+
+  // 14. Stewards' Film Room & Regional Weather Fronts
+  const rawProtestCases = Array.isArray(raw.protestCases)
+    ? (raw.protestCases as ProtestHearingCase[])
+    : [];
+  const protestCases: ProtestHearingCase[] = rawProtestCases
+    .filter(
+      (p) =>
+        raceIds.has(p.raceId) &&
+        horseIds.has(p.appellantHorseId) &&
+        horseIds.has(p.respondentHorseId)
+    )
+    .map((p) => ({
+      ...p,
+      respondentActorId: actorIds.has(p.respondentActorId) ? p.respondentActorId : fallbackActorId,
+      marginAtWireLengths: round3(Math.max(0, safeNumber(p.marginAtWireLengths, 0))),
+    }));
+  const droppedProtests = rawProtestCases.length - protestCases.length;
+  const precedentLog: PrecedentRulingEntry[] =
+    Array.isArray(raw.precedentLog) && raw.precedentLog.length > 0
+      ? (raw.precedentLog as PrecedentRulingEntry[])
+      : createStarterPrecedentLog(seasonYear);
+  const weatherFronts: RegionalWeatherFront[] =
+    Array.isArray(raw.weatherFronts) && raw.weatherFronts.length > 0
+      ? (raw.weatherFronts as RegionalWeatherFront[]).map((f) => ({
+          ...f,
+          startWeek: Math.round(clamp(safeNumber(f.startWeek, 1), 1, 48)),
+          durationWeeks: Math.round(clamp(safeNumber(f.durationWeeks, 2), 1, 8)),
+          rainfallInches: Math.max(0.2, safeNumber(f.rainfallInches, 1.2)),
+          windGustMph: Math.round(clamp(safeNumber(f.windGustMph, 22), 5, 95)),
+          affectedRacecourseIds: Array.isArray(f.affectedRacecourseIds)
+            ? f.affectedRacecourseIds.filter((id) => courseIds.has(id))
+            : racecourses.filter((c) => c.homeRegion === f.region).map((c) => c.id),
+        }))
+      : generateSeasonalWeatherFronts(seasonYear, racecourses);
+  const rawSwitches = Array.isArray(raw.surfaceSwitches)
+    ? (raw.surfaceSwitches as SurfaceSwitchOrder[])
+    : [];
+  const surfaceSwitches: SurfaceSwitchOrder[] = rawSwitches.filter(
+    (s) => courseIds.has(s.racecourseId) && raceIds.has(s.raceId)
+  );
+  const droppedSwitches = rawSwitches.length - surfaceSwitches.length;
+
+  const filmWeatherBackfilled =
+    !Array.isArray(raw.protestCases) ||
+    !Array.isArray(raw.precedentLog) ||
+    raw.precedentLog.length === 0 ||
+    !Array.isArray(raw.weatherFronts) ||
+    raw.weatherFronts.length === 0 ||
+    !Array.isArray(raw.surfaceSwitches);
+  diagnostics.push({
+    key: 'film_weather',
+    label: "Stewards' Film Room & Weather Radar",
+    status:
+      filmWeatherBackfilled || droppedProtests > 0 || droppedSwitches > 0
+        ? 'REPAIRED'
+        : 'OK',
+    detail: filmWeatherBackfilled
+      ? 'Initialized missing protest cases, precedent log, seasonal weather fronts, or surface switches.'
+      : droppedProtests > 0 || droppedSwitches > 0
+        ? `Pruned ${droppedProtests} orphan protest(s) and ${droppedSwitches} orphan surface switch(es).`
+        : `${protestCases.length} protest(s), ${precedentLog.length} precedent(s), ${weatherFronts.length} storm front(s), ${surfaceSwitches.length} switch(es) OK.`,
+  });
+
+  // 15. International Licensing Reciprocity & Exotic Pools
+  const reciprocityTreaties: ReciprocityTreaty[] =
+    Array.isArray(raw.reciprocityTreaties) && raw.reciprocityTreaties.length >= 12
+      ? (raw.reciprocityTreaties as ReciprocityTreaty[]).map((t) => ({
+          ...t,
+          guestPermitFeeUsd: Math.max(500, Math.round(safeNumber(t.guestPermitFeeUsd, 2_500))),
+        }))
+      : createStarterReciprocityTreaties();
+  const licenseRequests: CrossBorderLicenseRequest[] = Array.isArray(raw.licenseRequests)
+    ? (raw.licenseRequests as CrossBorderLicenseRequest[]).filter(
+        (req) => actorIds.has(req.actorId) && raceIds.has(req.targetRaceId)
+      )
+    : createStarterLicenseRequests(humans, schedule, racecourses);
+  const exoticPools: ExoticPoolConfig[] =
+    Array.isArray(raw.exoticPools) && raw.exoticPools.length > 0
+      ? (raw.exoticPools as ExoticPoolConfig[]).map((p) => ({
+          ...p,
+          takeoutRate: round3(clamp(safeNumber(p.takeoutRate, 0.2), 0.12, 0.28)),
+          baseBetUsd: Math.max(0.1, safeNumber(p.baseBetUsd, 1)),
+          jackpotSharePct: round3(clamp(safeNumber(p.jackpotSharePct, 0), 0, 0.4)),
+          carryoverPoolUsd: Math.max(0, Math.round(safeNumber(p.carryoverPoolUsd, 0))),
+          consecutiveCarryoverWeeks: Math.max(
+            0,
+            Math.round(safeNumber(p.consecutiveCarryoverWeeks, 0))
+          ),
+        }))
+      : createStarterExoticPools();
+  const carryoverHistory: CarryoverSnapshot[] = Array.isArray(raw.carryoverHistory)
+    ? (raw.carryoverHistory as CarryoverSnapshot[]).filter((snap) => courseIds.has(snap.racecourseId))
+    : [];
+
+  const reciprocityBackfilled =
+    !Array.isArray(raw.reciprocityTreaties) ||
+    raw.reciprocityTreaties.length < 12 ||
+    !Array.isArray(raw.licenseRequests) ||
+    !Array.isArray(raw.exoticPools) ||
+    raw.exoticPools.length === 0 ||
+    !Array.isArray(raw.carryoverHistory);
+  diagnostics.push({
+    key: 'reciprocity_exotics',
+    label: 'Licensing Reciprocity & Exotic Pools',
+    status: reciprocityBackfilled ? 'REPAIRED' : 'OK',
+    detail: reciprocityBackfilled
+      ? 'Initialized missing reciprocity treaties, guest permits, exotic pool rules, or carryover history.'
+      : `${reciprocityTreaties.length} treaties, ${licenseRequests.length} permit(s), ${exoticPools.length} pool(s), ${carryoverHistory.length} snapshot(s) OK.`,
+  });
+
+  // 16. Hospitality, Marquee Sponsors & Anti-Doping Lab
+  const venueHospitality: VenueHospitalityProfile[] =
+    Array.isArray(raw.venueHospitality) && raw.venueHospitality.length > 0
+      ? (raw.venueHospitality as VenueHospitalityProfile[])
+          .filter((p) => courseIds.has(p.racecourseId))
+          .map((p) => ({
+            ...p,
+            hospitalityUpgradeLevel: Math.round(clamp(safeNumber(p.hospitalityUpgradeLevel, 3), 1, 5)),
+            lastAttendance: Math.max(0, Math.round(safeNumber(p.lastAttendance, 0))),
+            lastGateRevenueUsd: Math.max(0, Math.round(safeNumber(p.lastGateRevenueUsd, 0))),
+          }))
+      : createStarterVenueHospitality(racecourses);
+  let repairedSponsors = 0;
+  const marqueeSponsors: MarqueeSponsorDeal[] =
+    Array.isArray(raw.marqueeSponsors) && raw.marqueeSponsors.length > 0
+      ? (raw.marqueeSponsors as MarqueeSponsorDeal[]).map((s) => {
+          const validRace = raceIds.has(s.sponsoredRaceId);
+          if (!validRace) repairedSponsors += 1;
+          return {
+            ...s,
+            sponsoredRaceId: validRace
+              ? s.sponsoredRaceId
+              : schedule[0]?.id ?? s.sponsoredRaceId,
+            titleFeeUsd: Math.max(0, Math.round(safeNumber(s.titleFeeUsd, 0))),
+            activationBonusUsd: Math.max(0, Math.round(safeNumber(s.activationBonusUsd, 0))),
+            minAttendanceTarget: Math.max(0, Math.round(safeNumber(s.minAttendanceTarget, 0))),
+            minIntegrityScore: Math.round(clamp(safeNumber(s.minIntegrityScore, 70), 0, 100)),
+          };
+        })
+      : createStarterMarqueeSponsors(schedule);
+  const bioPassports: BiologicalPassport[] = Array.isArray(raw.bioPassports)
+    ? syncBioPassports(horses, raw.bioPassports as BiologicalPassport[], seasonYear)
+    : createStarterBioPassports(horses, seasonYear);
+  const rawDopingSamples = Array.isArray(raw.dopingSamples)
+    ? (raw.dopingSamples as AntiDopingSample[])
+    : [];
+  const dopingSamples: AntiDopingSample[] = rawDopingSamples.filter((s) => horseIds.has(s.horseId));
+  const droppedDopingSamples = rawDopingSamples.length - dopingSamples.length;
+  const barnRaidIntensity = Math.round(clamp(safeNumber(raw.barnRaidIntensity, 2), 0, 5));
+
+  const hospitalityBackfilled =
+    !Array.isArray(raw.venueHospitality) ||
+    raw.venueHospitality.length === 0 ||
+    !Array.isArray(raw.marqueeSponsors) ||
+    raw.marqueeSponsors.length === 0 ||
+    !Array.isArray(raw.bioPassports) ||
+    !Array.isArray(raw.dopingSamples);
+  diagnostics.push({
+    key: 'hospitality_antidoping',
+    label: 'Hospitality, Sponsors & Anti-Doping Lab',
+    status:
+      hospitalityBackfilled || repairedSponsors > 0 || droppedDopingSamples > 0
+        ? 'REPAIRED'
+        : 'OK',
+    detail: hospitalityBackfilled
+      ? 'Initialized missing venue hospitality profiles, sponsor deals, biological passports, or doping samples.'
+      : repairedSponsors > 0 || droppedDopingSamples > 0
+        ? `Repaired ${repairedSponsors} sponsor race ref(s) and pruned ${droppedDopingSamples} orphan lab sample(s).`
+        : `${venueHospitality.length} venue profiles, ${marqueeSponsors.length} sponsors, ${bioPassports.length} passports, ${dopingSamples.length} sample(s) OK.`,
+  });
+
+  // 17. Backstretch Labor Guilds & Fixed-Odds Bookmaker Licensing
+  const laborGuilds: LaborGuildState[] =
+    Array.isArray(raw.laborGuilds) && raw.laborGuilds.length > 0
+      ? (raw.laborGuilds as LaborGuildState[]).map((g) => ({
+          ...g,
+          hourlyWageIndex: Math.round(clamp(safeNumber(g.hourlyWageIndex, 100), 80, 140)),
+          dormitoryQualityScore: Math.round(clamp(safeNumber(g.dormitoryQualityScore, 65), 0, 100)),
+          morale: Math.round(clamp(safeNumber(g.morale, 70), 0, 100)),
+          strikeRiskPct: Math.round(clamp(safeNumber(g.strikeRiskPct, 20), 0, 100)),
+        }))
+      : createStarterLaborGuilds(seasonYear);
+  const fixedOddsOperators: FixedOddsOperator[] =
+    Array.isArray(raw.fixedOddsOperators) && raw.fixedOddsOperators.length > 0
+      ? (raw.fixedOddsOperators as FixedOddsOperator[]).map((op) => ({
+          ...op,
+          sourceMarketFeePct: round3(clamp(safeNumber(op.sourceMarketFeePct, 0.08), 0.04, 0.15)),
+          minimumBetLiabilityUsd: Math.max(50, Math.round(safeNumber(op.minimumBetLiabilityUsd, 250))),
+          toteCannibalizationPct: round3(clamp(safeNumber(op.toteCannibalizationPct, 0.12), 0, 0.35)),
+        }))
+      : createStarterFixedOddsOperators();
+  const toteBookieSnapshots: ToteBookieSplitSnapshot[] = Array.isArray(raw.toteBookieSnapshots)
+    ? (raw.toteBookieSnapshots as ToteBookieSplitSnapshot[])
+    : [];
+
+  const laborBookiesBackfilled =
+    !Array.isArray(raw.laborGuilds) ||
+    raw.laborGuilds.length === 0 ||
+    !Array.isArray(raw.fixedOddsOperators) ||
+    raw.fixedOddsOperators.length === 0 ||
+    !Array.isArray(raw.toteBookieSnapshots);
+  diagnostics.push({
+    key: 'labor_fixed_odds',
+    label: 'Backstretch Labor & Fixed-Odds Operators',
+    status: laborBookiesBackfilled ? 'REPAIRED' : 'OK',
+    detail: laborBookiesBackfilled
+      ? 'Initialized missing regional labor guilds, fixed-odds bookmakers, or tote-vs-bookie ledger.'
+      : `${laborGuilds.length} guilds, ${fixedOddsOperators.length} operators, ${toteBookieSnapshots.length} split snapshot(s) OK.`,
+  });
+
+  // 18. Global Stewards' Summit & Commissioner Press Conference Room
+  const summitResolutions: SummitResolution[] =
+    Array.isArray(raw.summitResolutions) && raw.summitResolutions.length > 0
+      ? (raw.summitResolutions as SummitResolution[]).map((res) => ({
+          ...res,
+          delegateVotes: Array.isArray(res.delegateVotes)
+            ? res.delegateVotes.map((v) => ({
+                ...v,
+                votingWeight: Math.round(clamp(safeNumber(v.votingWeight, 2), 1, 3)),
+              }))
+            : [],
+        }))
+      : conveneAnnualSummitResolutions({
+          seasonYear,
+          schedule,
+          racecourses,
+          treaties: reciprocityTreaties,
+        });
+  const pressSessions: PressConferenceSession[] =
+    Array.isArray(raw.pressSessions) && raw.pressSessions.length > 0
+      ? (raw.pressSessions as PressConferenceSession[])
+      : createStarterPressSessions(seasonYear);
+  const boardConfidenceOffset = Math.round(
+    clamp(safeNumber(raw.boardConfidenceOffset, 0), -25, 25)
+  );
+
+  const summitPressBackfilled =
+    !Array.isArray(raw.summitResolutions) ||
+    raw.summitResolutions.length === 0 ||
+    !Array.isArray(raw.pressSessions) ||
+    raw.pressSessions.length === 0 ||
+    typeof raw.boardConfidenceOffset !== 'number';
+  diagnostics.push({
+    key: 'summit_and_press',
+    label: "Global Stewards' Summit & Press Room",
+    status: summitPressBackfilled ? 'REPAIRED' : 'OK',
+    detail: summitPressBackfilled
+      ? 'Initialized missing annual summit resolutions, press conference transcript queue, or board confidence offset.'
+      : `${summitResolutions.length} resolution(s), ${pressSessions.length} press session(s) OK.`,
+  });
+
+  // 19. Regional Championship World Cup & Naming-Rights Auctions
+  let cupRepairs = 0;
+  const worldCupStandings: RegionalCupStanding[] =
+    Array.isArray(raw.worldCupStandings) && raw.worldCupStandings.length > 0
+      ? (raw.worldCupStandings as RegionalCupStanding[]).map((s) => {
+          const validCaptain = actorIds.has(s.captainActorId);
+          if (!validCaptain) cupRepairs += 1;
+          const nominated = Array.isArray(s.nominatedHorseIds)
+            ? s.nominatedHorseIds.filter((id) => horseIds.has(id))
+            : [];
+          if (
+            Array.isArray(s.nominatedHorseIds) &&
+            nominated.length !== s.nominatedHorseIds.length
+          ) {
+            cupRepairs += 1;
+          }
+          const sanitizedDiv: Record<Discipline, number> = {
+            FLAT_TURF: Math.max(0, Math.round(safeNumber(s.divisionPoints?.FLAT_TURF, 0))),
+            FLAT_DIRT: Math.max(0, Math.round(safeNumber(s.divisionPoints?.FLAT_DIRT, 0))),
+            STEEPLECHASE: Math.max(0, Math.round(safeNumber(s.divisionPoints?.STEEPLECHASE, 0))),
+            HARNESS: Math.max(0, Math.round(safeNumber(s.divisionPoints?.HARNESS, 0))),
+            QUARTER_HORSE: Math.max(0, Math.round(safeNumber(s.divisionPoints?.QUARTER_HORSE, 0))),
+          };
+          const awayWinBonusPoints = Math.max(0, Math.round(safeNumber(s.awayWinBonusPoints, 0)));
+          const totalPoints = Math.max(0, Math.round(safeNumber(s.totalPoints, 0)));
+          return {
+            ...s,
+            captainActorId: validCaptain ? s.captainActorId : fallbackActorId,
+            nominatedHorseIds: nominated,
+            divisionPoints: sanitizedDiv,
+            cupRank: Math.round(clamp(safeNumber(s.cupRank, 1), 1, 5)),
+            totalPoints,
+            awayWinBonusPoints,
+          };
+        })
+      : createStarterWorldCupStandings(seasonYear, horses, humans);
+  const namingAssets: NamingRightsAsset[] =
+    Array.isArray(raw.namingAssets) && raw.namingAssets.length > 0
+      ? (raw.namingAssets as NamingRightsAsset[]).map((a) => ({
+          ...a,
+          heritageSensitivityPct: Math.round(clamp(safeNumber(a.heritageSensitivityPct, 50), 0, 100)),
+          contractYearsRemaining: Math.max(0, Math.round(safeNumber(a.contractYearsRemaining, 0))),
+          annualFeeUsd: Math.max(0, Math.round(safeNumber(a.annualFeeUsd, 0))),
+        }))
+      : createStarterNamingAssets(racecourses);
+  const validAssetIds = new Set(namingAssets.map((a) => a.id));
+  const rawNamingBids = Array.isArray(raw.namingBids)
+    ? (raw.namingBids as NamingRightsBid[])
+    : [];
+  const namingBids: NamingRightsBid[] =
+    rawNamingBids.length > 0
+      ? rawNamingBids
+          .filter((b) => validAssetIds.has(b.assetId))
+          .map((b) => ({
+            ...b,
+            annualFeeUsd: Math.max(0, Math.round(safeNumber(b.annualFeeUsd, 0))),
+            contractYears: Math.round(clamp(safeNumber(b.contractYears, 3), 1, 10)),
+            trustImpactDelta: Math.round(clamp(safeNumber(b.trustImpactDelta, 0), -25, 25)),
+          }))
+      : createStarterNamingBids(namingAssets);
+  const droppedNamingBids =
+    rawNamingBids.length > 0 ? rawNamingBids.length - namingBids.length : 0;
+
+  const cupNamingBackfilled =
+    !Array.isArray(raw.worldCupStandings) ||
+    raw.worldCupStandings.length === 0 ||
+    !Array.isArray(raw.namingAssets) ||
+    raw.namingAssets.length === 0 ||
+    !Array.isArray(raw.namingBids) ||
+    raw.namingBids.length === 0;
+  diagnostics.push({
+    key: 'world_cup_naming',
+    label: 'World Cup Series & Naming-Rights Auctions',
+    status:
+      cupNamingBackfilled || cupRepairs > 0 || droppedNamingBids > 0
+        ? 'REPAIRED'
+        : 'OK',
+    detail: cupNamingBackfilled
+      ? 'Initialized missing 5-region World Cup standings, naming-rights assets, or competing bids.'
+      : cupRepairs > 0 || droppedNamingBids > 0
+        ? `Repaired ${cupRepairs} World Cup link(s) and pruned ${droppedNamingBids} orphan naming bid(s).`
+        : `${worldCupStandings.length} regions, ${namingAssets.length} assets, ${namingBids.length} bids OK.`,
+  });
+
+  // Executive KPI Trend History (rolling 96-week snapshot ledger)
+  const rawExecHistory = Array.isArray(raw.executiveHistory)
+    ? (raw.executiveHistory as Partial<WeeklyExecutiveSnapshot>[])
+    : [];
+  let execRepaired = 0;
+  const seenExecWeeks = new Set<string>();
+  const sanitizedExecHistory: WeeklyExecutiveSnapshot[] = [];
+  for (const row of rawExecHistory) {
+    if (!row || typeof row !== 'object') {
+      execRepaired += 1;
+      continue;
+    }
+    const sYear = Math.max(1950, Math.round(safeNumber(row.seasonYear, seasonYear)));
+    const wk = Math.max(1, Math.min(48, Math.round(safeNumber(row.week, 1))));
+    const wkKey = `${sYear}_${wk}`;
+    if (seenExecWeeks.has(wkKey)) {
+      execRepaired += 1;
+      continue;
+    }
+    seenExecWeeks.add(wkKey);
+    const tUsd = Math.round(safeNumber(row.treasuryUsd, treasury));
+    const pmUsd = Math.max(0, Math.round(safeNumber(row.pariMutuelHandleUsd, 0)));
+    const foUsd = Math.max(0, Math.round(safeNumber(row.fixedOddsTurnoverUsd, 0)));
+    const pTrust = Math.round(clamp(safeNumber(row.publicTrust, publicTrust), 0, 100));
+    const hWelfare = Math.round(
+      clamp(safeNumber(row.horseWelfareRating, horseWelfareRating), 0, 100)
+    );
+    const bConf = Math.round(
+      clamp(safeNumber(row.boardConfidence, (pTrust + hWelfare) / 2), 0, 100)
+    );
+    const label =
+      typeof row.label === 'string' && row.label.trim().length > 0
+        ? row.label.trim()
+        : formatExecutiveWeekLabel(sYear, wk);
+    if (
+      row.treasuryUsd !== tUsd ||
+      row.pariMutuelHandleUsd !== pmUsd ||
+      row.fixedOddsTurnoverUsd !== foUsd ||
+      row.publicTrust !== pTrust ||
+      row.horseWelfareRating !== hWelfare ||
+      row.boardConfidence !== bConf ||
+      row.label !== label
+    ) {
+      execRepaired += 1;
+    }
+    sanitizedExecHistory.push({
+      seasonYear: sYear,
+      week: wk,
+      label,
+      treasuryUsd: tUsd,
+      pariMutuelHandleUsd: pmUsd,
+      fixedOddsTurnoverUsd: foUsd,
+      publicTrust: pTrust,
+      horseWelfareRating: hWelfare,
+      boardConfidence: bConf,
+    });
+  }
+  sanitizedExecHistory.sort((a, b) => a.seasonYear - b.seasonYear || a.week - b.week);
+  const execBackfilled = sanitizedExecHistory.length === 0;
+  const executiveHistory: WeeklyExecutiveSnapshot[] = execBackfilled
+    ? [
+        createBaselineExecutiveSnapshot({
+          seasonYear,
+          week: currentWeek,
+          treasuryUsd: treasury,
+          publicTrust,
+          horseWelfareRating,
+          boardConfidenceOffset,
+        }),
+      ]
+    : sanitizedExecHistory.slice(-MAX_EXECUTIVE_HISTORY_WEEKS);
+  diagnostics.push({
+    key: 'executive_history',
+    label: 'Executive KPI Trend History',
+    status: execBackfilled || execRepaired > 0 ? 'REPAIRED' : 'OK',
+    detail: execBackfilled
+      ? `Backfilled baseline snapshot for Season ${seasonYear}, Week ${currentWeek}.`
+      : execRepaired > 0
+        ? `Sanitized/deduplicated ${execRepaired} executive history record(s) (${executiveHistory.length} weeks retained).`
+        : `${executiveHistory.length} weekly executive snapshot(s) verified OK.`,
   });
 
   const openHighSeverityAlerts = oddsAlerts.filter(
@@ -1221,7 +1797,7 @@ export function runSaveStateMigrationAndAudit(
   }
 
   return {
-    schemaVersion: 6,
+    schemaVersion: 12,
     seasonYear,
     currentWeek,
     treasury,
@@ -1259,6 +1835,29 @@ export function runSaveStateMigrationAndAudit(
     aftercarePlacements,
     aftercareEndowment,
     rivalBenchmarks,
+    protestCases,
+    precedentLog,
+    weatherFronts,
+    surfaceSwitches,
+    reciprocityTreaties,
+    licenseRequests,
+    exoticPools,
+    carryoverHistory,
+    venueHospitality,
+    marqueeSponsors,
+    bioPassports,
+    dopingSamples,
+    barnRaidIntensity,
+    laborGuilds,
+    fixedOddsOperators,
+    toteBookieSnapshots,
+    summitResolutions,
+    pressSessions,
+    boardConfidenceOffset,
+    worldCupStandings,
+    namingAssets,
+    namingBids,
+    executiveHistory,
     diagnostics,
   };
 }

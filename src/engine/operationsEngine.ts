@@ -5,7 +5,9 @@
  */
 
 import { getCourseCapitalModifiers } from './academyCapitalEngine';
+import { getWeatherFrontTelemetryDelta } from './filmRoomWeatherEngine';
 import type { TrackCapitalProject } from '../types/academyAndCapital';
+import type { RegionalWeatherFront } from '../types/filmRoomAndWeather';
 import type {
   OperationsWeeklySummary,
   ProtocolTierSpec,
@@ -552,9 +554,16 @@ export function applyWeatherDriftToTelemetry(
   course: Racecourse,
   weather: WeatherCondition,
   week: number,
-  capitalProjects?: TrackCapitalProject[]
+  capitalProjects?: TrackCapitalProject[],
+  weatherFronts?: RegionalWeatherFront[]
 ): Racecourse {
   const mods = getCourseCapitalModifiers(course.id, capitalProjects);
+  const frontDelta = getWeatherFrontTelemetryDelta({
+    course,
+    week,
+    weatherFronts,
+    capitalProjects,
+  });
   let moistureShift = 0;
   let penShift = 0;
   let compShift = 0;
@@ -594,8 +603,8 @@ export function applyWeatherDriftToTelemetry(
     moistureShift *= 0.6;
   }
 
-  let nextMoisture = course.telemetry.moisturePercent + moistureShift;
-  let nextPen = course.telemetry.penetrometerReading + penShift;
+  let nextMoisture = course.telemetry.moisturePercent + moistureShift + frontDelta.moistureAdd;
+  let nextPen = course.telemetry.penetrometerReading + penShift + frontDelta.penetrometerAdd;
   let nextCushion = course.telemetry.cushionDepthInches;
 
   if (mods.hasSubDrainage) {
