@@ -31,6 +31,20 @@ import {
 } from '../engine/seasonSimEngine';
 import { inheritHorseAptitudes } from '../engine/pedigreeInheritanceEngine';
 import {
+  applyMaintenanceEntryToCourse,
+  createStarterMaintenanceLog,
+  createTrackMaintenanceEntry,
+  formatUnlicensedCourseError,
+  getMaintenanceTaskSpec,
+  licenseRacecourse,
+} from '../engine/trackMaintenanceEngine';
+import {
+  MAINTENANCE_TASK_LABELS,
+  type MaintenanceTaskType,
+  type RailSettingOffsetFt,
+  type TrackMaintenanceEntry,
+} from '../types/trackMaintenanceAndLicensing';
+import {
   calculateWeeklyFinancialReport,
   formatUsd,
   type WeeklyFinancialReport,
@@ -429,6 +443,7 @@ export interface CommissionerState {
   executiveHistory: WeeklyExecutiveSnapshot[];
   deferredInboxIdsByWeek: DeferredInboxIdsByWeek;
   activeCalendarPresetId: CalendarPresetId;
+  maintenanceLog: TrackMaintenanceEntry[];
 }
 
 export interface CommissionerContextValue extends CommissionerState {
@@ -634,6 +649,16 @@ export interface CommissionerContextValue extends CommissionerState {
     foalName: string;
     sex: 'COLT' | 'FILLY';
   }) => { ok: boolean; horse?: Horse; error?: string };
+  scheduleTrackMaintenance: (params: {
+    racecourseId: string;
+    scheduledWeek: number;
+    taskType: MaintenanceTaskType;
+    railOffsetFt?: RailSettingOffsetFt | null;
+    stewardNotes?: string;
+    executeImmediately?: boolean;
+  }) => { ok: boolean; entry?: TrackMaintenanceEntry; error?: string };
+  cancelTrackMaintenance: (entryId: string) => { ok: boolean; error?: string };
+  licenseCourse: (racecourseId: string) => { ok: boolean; course?: Racecourse; error?: string };
   storageError: string | null;
   clearStorageError: () => void;
   saveToSlot: (slot: SaveSlotId) => SaveWriteResult;
@@ -779,6 +804,7 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
   );
   const namingAssets = createStarterNamingAssets(roster.racecourses);
   const namingBids = createStarterNamingBids(namingAssets);
+  const maintenanceLog = createStarterMaintenanceLog(roster.racecourses, 2026, 1);
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -887,6 +913,7 @@ function createInitialState(slot: SaveSlotId = 1): CommissionerState {
     ],
     deferredInboxIdsByWeek: {},
     activeCalendarPresetId: DEFAULT_CALENDAR_PRESET_ID,
+    maintenanceLog,
     lastDiagnostics: [
       {
         key: 'boot',
@@ -1091,6 +1118,7 @@ function validateImportedState(parsed: unknown): CommissionerState | null {
     executiveHistory: audited.executiveHistory,
     deferredInboxIdsByWeek: audited.deferredInboxIdsByWeek,
     activeCalendarPresetId: audited.activeCalendarPresetId,
+    maintenanceLog: audited.maintenanceLog,
     lastDiagnostics: audited.diagnostics,
   };
 }
@@ -1333,6 +1361,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       weatherFronts: state.weatherFronts,
       fixedOddsOperators: state.fixedOddsOperators,
       namingAssets: state.namingAssets,
+      maintenanceLog: state.maintenanceLog,
     });
 
     setState((prev) => {
@@ -1389,6 +1418,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
         publicTrust: prev.publicTrust,
         horseWelfareRating: prev.horseWelfareRating,
         recentNetCashflow: report.netCashflow,
+        maintenanceLog: prev.maintenanceLog,
+        maintenanceDueSeasonYear: prev.seasonYear,
+        maintenanceDueWeek: prev.currentWeek,
       });
 
       const regionUpdates = new Map(ops.horsesUpdatedRegions.map((u) => [u.horseId, u.region]));
@@ -1528,7 +1560,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
 
       const capitalTick = processCapitalProjectsWeeklyTick({
         capitalProjects: prev.capitalProjects,
-        racecourses: updatedCourses,
+        racecourses: ops.maintenanceTick ? ops.maintenanceTick.racecourses : updatedCourses,
         postTimeSlots: mediaTick.postTimeSlots,
         schedule: nextSchedule,
         currentWeek: nextWeek,
@@ -1806,6 +1838,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
         pressSessions: nextPressSessions,
         worldCupStandings: nextWorldCupStandings,
         namingAssets: nextNamingAssets,
+        maintenanceLog: ops.maintenanceTick
+          ? ops.maintenanceTick.maintenanceLog
+          : prev.maintenanceLog,
         lastSavedAt: nowIso,
       };
     });
@@ -3209,6 +3244,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       executiveHistory: audited.executiveHistory,
       deferredInboxIdsByWeek: audited.deferredInboxIdsByWeek,
       activeCalendarPresetId: audited.activeCalendarPresetId,
+      maintenanceLog: audited.maintenanceLog,
       lastDiagnostics: audited.diagnostics,
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3447,6 +3483,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       const course = state.racecourses.find((c) => c.id === input.racecourseId);
       if (!course) {
         return { ok: false, error: 'Selected racecourse not found.' };
+      }
+      if (!course.isLicensed) {
+        return { ok: false, error: formatUnlicensedCourseError(course) };
       }
       const idSet = new Set(input.invitedHorseIds);
       const invitedHorses = state.horses.filter((h) => idSet.has(h.id) && !h.isRetired);
@@ -4775,6 +4814,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
             error: `${course.name} does not host ${target.discipline.replace('_', ' ')} fixtures.`,
           };
         }
+        if (!course.isLicensed && patch.racecourseId !== target.racecourseId) {
+          return { ok: false, error: formatUnlicensedCourseError(course) };
+        }
       }
 
       const nextWeek =
@@ -4866,6 +4908,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       const course = snap.racecourses.find((c) => c.id === fixture.racecourseId);
       if (!course) {
         return { ok: false, error: 'Select a valid sanctioned racecourse.' };
+      }
+      if (!course.isLicensed) {
+        return { ok: false, error: formatUnlicensedCourseError(course) };
       }
       const safeWeek = Math.max(snap.currentWeek, Math.min(48, Math.round(fixture.week)));
       const newId = `race_custom_y${snap.seasonYear}_w${safeWeek}_${Date.now()}`;
@@ -5158,6 +5203,169 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     []
   );
 
+  const scheduleTrackMaintenance = useCallback(
+    (params: {
+      racecourseId: string;
+      scheduledWeek: number;
+      taskType: MaintenanceTaskType;
+      railOffsetFt?: RailSettingOffsetFt | null;
+      stewardNotes?: string;
+      executeImmediately?: boolean;
+    }): { ok: boolean; entry?: TrackMaintenanceEntry; error?: string } => {
+      const snap = latestStateRef.current;
+      const course = snap.racecourses.find((c) => c.id === params.racecourseId);
+      if (!course) {
+        return { ok: false, error: 'Racecourse not found.' };
+      }
+      if (!course.isLicensed) {
+        return { ok: false, error: formatUnlicensedCourseError(course) };
+      }
+
+      const spec = getMaintenanceTaskSpec(params.taskType, course, params.railOffsetFt);
+      const executeNow = Boolean(params.executeImmediately);
+      if (executeNow && snap.treasury < spec.costUsd) {
+        return {
+          ok: false,
+          error: `Insufficient treasury for immediate ${spec.label} (${formatUsd(spec.costUsd)} required).`,
+        };
+      }
+
+      const entry = createTrackMaintenanceEntry({
+        course,
+        seasonYear: snap.seasonYear,
+        scheduledWeek: params.scheduledWeek,
+        currentWeek: snap.currentWeek,
+        taskType: params.taskType,
+        railOffsetFt: params.railOffsetFt,
+        stewardNotes: params.stewardNotes,
+        executeImmediately: executeNow,
+      });
+
+      const nowIso = new Date().toISOString();
+      if (executeNow) {
+        unlockAudio();
+        playStewardGavel();
+      }
+
+      setState((prev) => {
+        const nextCourses = executeNow
+          ? prev.racecourses.map((c) =>
+              c.id === course.id ? applyMaintenanceEntryToCourse(c, entry, prev.currentWeek) : c
+            )
+          : prev.racecourses;
+        const newsEntry: NewsItem = {
+          id: `news_mnt_${entry.id}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: executeNow ? 'WELFARE' : 'ECONOMY',
+          headline: executeNow
+            ? `Immediate ${MAINTENANCE_TASK_LABELS[entry.taskType]}: ${course.name}`
+            : `Maintenance Scheduled (W${entry.scheduledWeek}): ${course.name}`,
+          body: `${MAINTENANCE_TASK_LABELS[entry.taskType]}${entry.railOffsetFt !== null ? ` (Rail +${entry.railOffsetFt} ft)` : ''} · Cost ${formatUsd(entry.costUsd)}. ${entry.stewardNotes}`,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          treasury: executeNow ? Math.round(prev.treasury - entry.costUsd) : prev.treasury,
+          horseWelfareRating: executeNow
+            ? clampMetric(prev.horseWelfareRating + entry.welfareSafetyBonus)
+            : prev.horseWelfareRating,
+          racecourses: nextCourses,
+          maintenanceLog: [entry, ...prev.maintenanceLog].slice(0, 240),
+          newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true, entry };
+    },
+    []
+  );
+
+  const cancelTrackMaintenance = useCallback(
+    (entryId: string): { ok: boolean; error?: string } => {
+      const snap = latestStateRef.current;
+      const target = snap.maintenanceLog.find((e) => e.id === entryId);
+      if (!target) {
+        return { ok: false, error: 'Maintenance entry not found.' };
+      }
+      if (target.status !== 'SCHEDULED') {
+        return { ok: false, error: 'Only scheduled tasks can be cancelled.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        maintenanceLog: prev.maintenanceLog.map((e) =>
+          e.id === entryId ? { ...e, status: 'CANCELLED' } : e
+        ),
+        lastSavedAt: nowIso,
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const licenseCourse = useCallback(
+    (racecourseId: string): { ok: boolean; course?: Racecourse; error?: string } => {
+      const snap = latestStateRef.current;
+      const check = licenseRacecourse(
+        {
+          racecourses: snap.racecourses,
+          treasury: snap.treasury,
+          venueHospitality: snap.venueHospitality,
+          seasonYear: snap.seasonYear,
+          currentWeek: snap.currentWeek,
+        },
+        racecourseId
+      );
+      if (!check.ok || !check.course) {
+        return { ok: false, error: check.error ?? 'Could not license racecourse.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      unlockAudio();
+      playStewardGavel();
+
+      setState((prev) => {
+        const res = licenseRacecourse(
+          {
+            racecourses: prev.racecourses,
+            treasury: prev.treasury,
+            venueHospitality: prev.venueHospitality,
+            seasonYear: prev.seasonYear,
+            currentWeek: prev.currentWeek,
+          },
+          racecourseId
+        );
+        if (!res.ok) return prev;
+        const newsItem: NewsItem | null = res.newsEntry
+          ? {
+              id: `news_lic_${racecourseId}_${Date.now()}`,
+              seasonYear: prev.seasonYear,
+              week: prev.currentWeek,
+              category: res.newsEntry.category,
+              headline: res.newsEntry.headline,
+              body: res.newsEntry.body,
+              timestamp: nowIso,
+            }
+          : null;
+        return {
+          ...prev,
+          treasury: res.treasury,
+          racecourses: res.racecourses,
+          venueHospitality: res.venueHospitality,
+          newsFeed: newsItem
+            ? [newsItem, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS)
+            : prev.newsFeed,
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true, course: check.course };
+    },
+    []
+  );
+
   const value = useMemo<CommissionerContextValue>(
     () => ({
       ...state,
@@ -5235,6 +5443,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       applySeasonalCalendarPreset,
       simulateFullSeason,
       registerStudMating,
+      scheduleTrackMaintenance,
+      cancelTrackMaintenance,
+      licenseCourse,
       storageError,
       clearStorageError,
       saveToSlot,
@@ -5321,6 +5532,9 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       applySeasonalCalendarPreset,
       simulateFullSeason,
       registerStudMating,
+      scheduleTrackMaintenance,
+      cancelTrackMaintenance,
+      licenseCourse,
       storageError,
       clearStorageError,
       saveToSlot,

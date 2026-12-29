@@ -5,7 +5,7 @@
  * replaces only unrun upcoming weeks while preserving history and foreign keys.
  */
 
-import { getTrackCatalogEntryById, getTrackDistancePresets } from './globalTrackCatalog';
+import { getTrackCatalogEntryById } from './globalTrackCatalog';
 import { createStarterPostTimeSlots } from '../engine/integrityMediaEngine';
 import { recomputePrepStandings } from '../engine/prepRetainerEngine';
 import type { TravelRegion } from '../types/expansion';
@@ -52,7 +52,8 @@ export interface CalendarPresetTemplate {
 }
 
 function snapToTrackDistance(racecourseId: string, preferred: number): number {
-  const presets = getTrackDistancePresets(racecourseId);
+  const entry = getTrackCatalogEntryById(racecourseId);
+  const presets = entry ? entry.distancePresetsFurlongs : [];
   if (presets.length === 0) return preferred;
   if (presets.includes(preferred)) return preferred;
   let nearest = presets[0];

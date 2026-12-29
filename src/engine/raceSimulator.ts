@@ -13,6 +13,7 @@ import {
 import { buildProtestHearingCase } from './filmRoomWeatherEngine';
 import { isHorseProvisionallySuspended } from './hospitalityAntiDopingEngine';
 import { getRegionLaborDisruptionModifiers } from './laborFixedOddsEngine';
+import { computeRailWideTripVariance } from './trackMaintenanceEngine';
 import { computeWorldCupAwardsForRace } from './worldCupNamingEngine';
 import type { AntiDopingSample } from '../types/hospitalityAndAntiDoping';
 import type { LaborGuildState } from '../types/laborAndFixedOdds';
@@ -916,16 +917,17 @@ export function simulateRace(input: SimulateRaceInput): RaceSimulationOutput {
         }
       }
 
-      // Turn ground loss calculation
+      // Turn ground loss calculation (scales with active temporary rail offset)
       const isTurnPhase = discipline !== 'QUARTER_HORSE' && ((progress > 0.22 && progress < 0.48) || (progress > 0.6 && progress < 0.8));
+      const railVar = computeRailWideTripVariance(racecourse.activeRailOffsetFt);
       if (isTurnPhase && r.lane > 1) {
-        const extraFeet = (r.lane - 1) * 4.5 * stepFurlongs;
+        const extraFeet = (r.lane - 1) * 4.5 * stepFurlongs * railVar.groundLossMultiplier;
         r.groundLossFeet += extraFeet;
-        speedFactor -= (r.lane - 1) * 0.008;
+        speedFactor -= (r.lane - 1) * (0.008 + railVar.wideVarianceBonus);
       }
 
       // Slight stride randomness
-      speedFactor += (rng() - 0.5) * 0.032;
+      speedFactor += (rng() - 0.5) * (0.032 + railVar.wideVarianceBonus * 0.5);
       speedFactor = clamp(speedFactor, 0.62, 1.18);
 
       const stepSeconds = round2((baseSecPerFurlong * stepFurlongs) / speedFactor);

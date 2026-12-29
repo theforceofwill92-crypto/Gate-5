@@ -19,7 +19,9 @@ import {
 } from './hospitalityAntiDopingEngine';
 import { computeToteBookieSplit } from './laborFixedOddsEngine';
 import { computeWeeklyNamingRightsRevenue } from './worldCupNamingEngine';
+import { getDueMaintenanceCostUsd } from './trackMaintenanceEngine';
 import type { NamingRightsAsset } from '../types/worldCupAndNaming';
+import type { TrackMaintenanceEntry } from '../types/trackMaintenanceAndLicensing';
 import type { AftercareEndowmentState } from '../types/aftercareAndAlmanac';
 import type { TrackCapitalProject } from '../types/academyAndCapital';
 import type { RulebookPolicy } from '../types/governanceAudit';
@@ -99,6 +101,8 @@ export interface WeeklyFinancialReport {
   toteBookieSnapshot?: ToteBookieSplitSnapshot | null;
   namingRightsRevenueUsd: number;
   trackMaintenanceCost: number;
+  scheduledMaintenanceCost?: number;
+  annualAffiliationFeesCost?: number;
   capitalConstructionCost: number;
   aftercareContributionCost: number;
   regulatoryOperatingCost: number;
@@ -131,6 +135,7 @@ export interface WeeklyEconomyInput {
   weatherFronts?: RegionalWeatherFront[];
   fixedOddsOperators?: FixedOddsOperator[];
   namingAssets?: NamingRightsAsset[];
+  maintenanceLog?: TrackMaintenanceEntry[];
 }
 
 export const DEFAULT_TAKEOUT_POLICY: TakeoutPolicy = {
@@ -407,6 +412,9 @@ export function calculateTrackMaintenanceCost(
   racecourse: Racecourse,
   activeDisciplines: Discipline[]
 ): number {
+  if (racecourse.isLicensed === false) {
+    return 0;
+  }
   const isActive = activeDisciplines.includes(racecourse.discipline);
   const baseWeekly = racecourse.maintenanceBudget / WEEKS_PER_SEASON;
   const activeFactor = isActive ? 1.0 : 0.42;
@@ -598,8 +606,24 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
     sponsorRevenueUsd +
     fixedOddsLeagueShare +
     namingRightsRevenueUsd;
+  const scheduledMaintenanceCost = roundCurrency(
+    getDueMaintenanceCostUsd(input.maintenanceLog, input.seasonYear, input.week)
+  );
+  const annualAffiliationFeesCost = roundCurrency(
+    input.racecourses.reduce((sum, c) => {
+      if (c.isLicensed === false) return sum;
+      const annualFee =
+        typeof c.annualAffiliationFeeUsd === 'number' && Number.isFinite(c.annualAffiliationFeeUsd)
+          ? Math.max(0, c.annualAffiliationFeeUsd)
+          : 0;
+      return sum + annualFee / WEEKS_PER_SEASON;
+    }, 0)
+  );
+
   const leagueTotalOutflow =
     trackMaintenanceCost * 0.32 +
+    scheduledMaintenanceCost +
+    annualAffiliationFeesCost +
     regulatoryOperatingCost +
     capitalConstructionCost +
     aftercareContributionCost;
@@ -651,6 +675,16 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
       `Aftercare endowment funded ${formatUsdCompact(aftercareContributionCost)} from takeout.`
     );
   }
+  if (scheduledMaintenanceCost > 0) {
+    summaryNotes.push(
+      `Scheduled track maintenance works deducted ${formatUsdCompact(scheduledMaintenanceCost)}.`
+    );
+  }
+  if (annualAffiliationFeesCost > 0) {
+    summaryNotes.push(
+      `Amortized licensed-course affiliation fees: ${formatUsdCompact(annualAffiliationFeesCost)}.`
+    );
+  }
 
   if (sanctionedRaces.some((r) => r.isTripleCrownLeg)) {
     summaryNotes.push('Triple Crown leg boosted national simulcast and handle volume.');
@@ -685,6 +719,8 @@ export function calculateWeeklyFinancialReport(input: WeeklyEconomyInput): Weekl
     toteBookieSnapshot: toteBookie.snapshot,
     namingRightsRevenueUsd,
     trackMaintenanceCost,
+    scheduledMaintenanceCost,
+    annualAffiliationFeesCost,
     capitalConstructionCost,
     aftercareContributionCost,
     regulatoryOperatingCost,

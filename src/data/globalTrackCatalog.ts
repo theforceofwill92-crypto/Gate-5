@@ -11,6 +11,40 @@ import type { GlobalTrackCatalogEntry } from '../types/aptitudesAndTracks';
 import type { SurfaceTelemetry } from '../types/expansion';
 import type { GoingCondition, Racecourse } from '../types/racing';
 
+/** Original starter circuit venues that begin every new charter already licensed. */
+export const STARTER_LICENSED_COURSE_IDS: ReadonlySet<string> = new Set([
+  'crs_ascot_heath',
+  'crs_longchamp_terrace',
+  'crs_churchill_oval',
+  'crs_belmont_sweeps',
+  'crs_aintree_vale',
+  'crs_cheltenham_bowl',
+  'crs_meadowlands_mile',
+  'crs_vincennes_oval',
+  'crs_ruidoso_chute',
+  'crs_los_alamitos_sprint',
+]);
+
+export function isStarterLicensedCourse(courseId: string): boolean {
+  return STARTER_LICENSED_COURSE_IDS.has(courseId);
+}
+
+export function computeDefaultLicenseFeeUsd(prestige: number): number {
+  if (prestige >= 5) return 1_250_000;
+  if (prestige === 4) return 850_000;
+  if (prestige === 3) return 550_000;
+  if (prestige === 2) return 350_000;
+  return 200_000;
+}
+
+export function computeDefaultAnnualAffiliationFeeUsd(prestige: number): number {
+  if (prestige >= 5) return 240_000;
+  if (prestige === 4) return 165_000;
+  if (prestige === 3) return 110_000;
+  if (prestige === 2) return 75_000;
+  return 50_000;
+}
+
 export const GLOBAL_TRACK_CATALOG: GlobalTrackCatalogEntry[] = [
   // ── FLAT_TURF (5 venues) ────────────────────────────────────────────────────
   {
@@ -476,7 +510,8 @@ function buildCatalogTelemetry(
 
 export function buildRacecourseFromCatalogEntry(
   entry: GlobalTrackCatalogEntry,
-  lastInspectedWeek = 1
+  lastInspectedWeek = 1,
+  isLicensedOverride?: boolean
 ): Racecourse {
   return {
     id: entry.id,
@@ -490,6 +525,13 @@ export function buildRacecourseFromCatalogEntry(
     pursePool: entry.pursePool,
     maintenanceBudget: entry.maintenanceBudget,
     homeRegion: entry.homeRegion,
+    isLicensed:
+      typeof isLicensedOverride === 'boolean'
+        ? isLicensedOverride
+        : isStarterLicensedCourse(entry.id),
+    licenseFeeUsd: computeDefaultLicenseFeeUsd(entry.prestige),
+    annualAffiliationFeeUsd: computeDefaultAnnualAffiliationFeeUsd(entry.prestige),
+    activeRailOffsetFt: 0,
     distancePresetsFurlongs: [...entry.distancePresetsFurlongs],
     telemetry: buildCatalogTelemetry(entry.id, entry.defaultGoing, lastInspectedWeek),
   };

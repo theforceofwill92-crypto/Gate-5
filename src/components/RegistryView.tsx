@@ -7,13 +7,20 @@
 import React, { useMemo, useState } from 'react';
 import {
   Award,
+  CalendarClock,
+  ChevronDown,
+  ChevronUp,
   CloudRain,
   HeartPulse,
+  Lock,
   MapPin,
+  Play,
   Search,
+  ShieldCheck,
   Star,
   UserCheck,
   Wrench,
+  X,
 } from 'lucide-react';
 import { useCommissioner } from '../context/CommissionerContext';
 import {
@@ -21,6 +28,7 @@ import {
   getTrackDistancePresets,
 } from '../data/globalTrackCatalog';
 import { formatUsd, formatUsdCompact } from '../engine/economyEngine';
+import { getMaintenanceTaskSpec } from '../engine/trackMaintenanceEngine';
 import {
   APTITUDE_SURFACE_LABELS,
   DISTANCE_BAND_LABELS,
@@ -29,10 +37,30 @@ import {
   formatRaceDistanceLabel,
   type AptitudeGrade,
 } from '../types/aptitudesAndTracks';
+import type { TravelRegion } from '../types/expansion';
 import type { Discipline, Horse, HumanActor } from '../types/racing';
+import {
+  formatRailSettingLabel,
+  MAINTENANCE_TASK_LABELS,
+  MAINTENANCE_TASK_SHORT,
+  MAINTENANCE_TASK_TYPES,
+  RAIL_SETTING_OFFSETS_FT,
+  type MaintenanceTaskType,
+  type RailSettingOffsetFt,
+} from '../types/trackMaintenanceAndLicensing';
 import { StudBookMatingPlanner } from './StudBookMatingPlanner';
 
 type RegistryTab = 'HORSES' | 'PERSONNEL' | 'RACECOURSES' | 'MATING_PLANNER';
+type CourseLicenseFilter = 'ALL' | 'LICENSED' | 'UNLICENSED';
+
+const REGION_OPTIONS: readonly { id: 'ALL' | TravelRegion; label: string }[] = [
+  { id: 'ALL', label: 'All Regions' },
+  { id: 'NORTH_AMERICA', label: 'North America' },
+  { id: 'EUROPE', label: 'Europe' },
+  { id: 'JAPAN', label: 'Japan' },
+  { id: 'AUSTRALIA', label: 'Australia' },
+  { id: 'MIDDLE_EAST', label: 'Middle East' },
+] as const;
 
 const DISCIPLINE_LABEL: Record<Discipline, string> = {
   FLAT_TURF: 'Flat · Turf',
@@ -237,18 +265,38 @@ const HorseAptitudeGrid: React.FC<{ horse: Horse }> = ({ horse }) => {
 
 export const RegistryView: React.FC = () => {
   const {
+    seasonYear,
+    currentWeek,
+    treasury,
     horses,
     humans,
     racecourses,
     hallOfFame,
+    maintenanceLog,
     adjustTrackMaintenanceBudget,
     inductIntoHallOfFame,
+    scheduleTrackMaintenance,
+    cancelTrackMaintenance,
+    licenseCourse,
   } = useCommissioner();
 
   const [tab, setTab] = useState<RegistryTab>('HORSES');
   const [query, setQuery] = useState<string>('');
   const [disciplineFilter, setDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
   const [roleFilter, setRoleFilter] = useState<'ALL' | HumanActor['role']>('ALL');
+  const [courseLicenseFilter, setCourseLicenseFilter] = useState<CourseLicenseFilter>('ALL');
+  const [courseRegionFilter, setCourseRegionFilter] = useState<'ALL' | TravelRegion>('ALL');
+  const [expandedCourseId, setExpandedCourseId] = useState<string | null>(null);
+  const [draftTaskType, setDraftTaskType] = useState<MaintenanceTaskType>('SOIL_AERATION');
+  const [draftWeek, setDraftWeek] = useState<number>(Math.min(48, Math.max(1, currentWeek + 1)));
+  const [draftRailOffset, setDraftRailOffset] = useState<RailSettingOffsetFt>(18);
+  const [draftNotes, setDraftNotes] = useState<string>('');
+  const [courseNotice, setCourseNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const flashCourseNotice = (text: string, kind: 'ok' | 'err' = 'ok') => {
+    setCourseNotice({ kind, text });
+    window.setTimeout(() => setCourseNotice(null), 4000);
+  };
 
   const trainersById = useMemo(
     () => new Map(humans.filter((h) => h.role === 'TRAINER').map((t) => [t.id, t])),
@@ -281,13 +329,58 @@ export const RegistryView: React.FC = () => {
       .sort((a, b) => b.skill - a.skill);
   }, [humans, roleFilter, disciplineFilter, query]);
 
+  const licensedCount = useMemo(
+    () => racecourses.filter((c) => c.isLicensed).length,
+    [racecourses]
+  );
+  const unlicensedCount = racecourses.length - licensedCount;
+
+  const maintenanceByCourseId = useMemo(() => {
+    const map = new Map<string, typeof maintenanceLog>();
+    for (const entry of maintenanceLog) {
+      const existing = map.get(entry.racecourseId) ?? [];
+      existing.push(entry);
+      map.set(entry.racecourseId, existing);
+    }
+    for (const [key, list] of map.entries()) {
+      map.set(
+        key,
+        [...list].sort(
+          (a, b) =>
+            b.seasonYear - a.seasonYear ||
+            (b.completedWeek ?? b.scheduledWeek) - (a.completedWeek ?? a.scheduledWeek)
+        )
+      );
+    }
+    return map;
+  }, [maintenanceLog]);
+
   const filteredCourses = useMemo(() => {
     const q = query.trim().toLowerCase();
     return racecourses
       .filter((c) => disciplineFilter === 'ALL' || c.discipline === disciplineFilter)
-      .filter((c) => !q || c.name.toLowerCase().includes(q) || c.country.toLowerCase().includes(q))
-      .sort((a, b) => b.prestige - a.prestige);
-  }, [racecourses, disciplineFilter, query]);
+      .filter((c) => courseRegionFilter === 'ALL' || c.homeRegion === courseRegionFilter)
+      .filter((c) =>
+        courseLicenseFilter === 'ALL'
+          ? true
+          : courseLicenseFilter === 'LICENSED'
+            ? c.isLicensed
+            : !c.isLicensed
+      )
+      .filter(
+        (c) =>
+          !q ||
+          c.name.toLowerCase().includes(q) ||
+          c.country.toLowerCase().includes(q) ||
+          c.homeRegion.toLowerCase().replace(/_/g, ' ').includes(q)
+      )
+      .sort(
+        (a, b) =>
+          Number(b.isLicensed) - Number(a.isLicensed) ||
+          b.prestige - a.prestige ||
+          a.name.localeCompare(b.name)
+      );
+  }, [racecourses, disciplineFilter, courseRegionFilter, courseLicenseFilter, query]);
 
   return (
     <div className="min-h-screen bg-[#ede8dc] text-[#1c201e] pb-14">
@@ -387,7 +480,81 @@ export const RegistryView: React.FC = () => {
               ))}
             </div>
           )}
+
+          {tab === 'RACECOURSES' && (
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['ALL', `All Courses (${racecourses.length})`],
+                  ['LICENSED', `Licensed (${licensedCount})`],
+                  ['UNLICENSED', `Unlicensed (${unlicensedCount})`],
+                ] as const
+              ).map(([statusKey, label]) => (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => setCourseLicenseFilter(statusKey)}
+                  className={`rounded-lg px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
+                    courseLicenseFilter === statusKey
+                      ? 'bg-[#c59b27] text-[#0f291e]'
+                      : 'bg-[#ede8dc] text-[#4f5752] hover:bg-[#e0d8c8]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
+        )}
+
+        {tab === 'RACECOURSES' && (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8c6b14] mr-1">
+                  Region:
+                </span>
+                {REGION_OPTIONS.map((reg) => (
+                  <button
+                    key={reg.id}
+                    type="button"
+                    onClick={() => setCourseRegionFilter(reg.id)}
+                    className={`rounded-lg px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
+                      courseRegionFilter === reg.id
+                        ? 'bg-[#0f291e] text-[#ddb74b]'
+                        : 'bg-[#ede8dc] text-[#4f5752] hover:bg-[#e0d8c8]'
+                    }`}
+                  >
+                    {reg.label}
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono text-[11px] font-bold text-[#0f291e] tabular-nums">
+                Treasury: {formatUsd(treasury)}
+              </span>
+            </div>
+
+            {courseNotice && (
+              <div
+                className={`rounded-xl border px-4 py-2.5 text-xs font-medium flex items-center justify-between ${
+                  courseNotice.kind === 'ok'
+                    ? 'border-[#1e6f4e]/40 bg-[#e4f0e9] text-[#0f291e]'
+                    : 'border-[#8b2635]/40 bg-[#f7e4e7] text-[#8b2635]'
+                }`}
+              >
+                <span>{courseNotice.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setCourseNotice(null)}
+                  aria-label="Dismiss notice"
+                  className="ml-3 opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </section>
         )}
 
         {/* TAB 0: STUD BOOK MATING PLANNER */}
@@ -578,117 +745,489 @@ export const RegistryView: React.FC = () => {
         {/* TAB 3: RACECOURSES */}
         {tab === 'RACECOURSES' && (
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {filteredCourses.map((course) => {
-              const catalogMeta = getTrackCatalogEntryById(course.id);
-              const presets = getTrackDistancePresets(course);
-              return (
-                <article
-                  key={course.id}
-                  className="rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-5 shadow-sm space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                        <span className="font-mono text-[10px] font-bold rounded bg-[#0f291e] text-[#ddb74b] px-2 py-0.5">
-                          {DISCIPLINE_LABEL[course.discipline]}
-                        </span>
-                        <span className="font-mono text-[10px] font-bold rounded bg-[#ede8dc] text-[#4f5752] px-2 py-0.5 inline-flex items-center gap-1">
-                          <MapPin className="h-3 w-3" />{' '}
-                          {catalogMeta ? `${catalogMeta.city}, ${course.country}` : course.country}
-                        </span>
-                        {catalogMeta && (
-                          <span className="font-mono text-[9.5px] font-bold rounded bg-[#f5ebd0] text-[#8c6b14] border border-[#c59b27]/40 px-2 py-0.5">
-                            {catalogMeta.direction}
+            {filteredCourses.length === 0 ? (
+              <div className="lg:col-span-2 rounded-2xl border border-[#d5ccba] bg-[#f8f5ee] p-8 text-center">
+                <p className="font-serif text-lg font-bold text-[#0f291e]">
+                  No racecourses match your current filters.
+                </p>
+                <p className="text-xs text-[#6d746f] mt-1">
+                  Reset the discipline, region, or licensing filter chips to view all {racecourses.length} catalog venues.
+                </p>
+              </div>
+            ) : (
+              filteredCourses.map((course) => {
+                const catalogMeta = getTrackCatalogEntryById(course.id);
+                const presets = getTrackDistancePresets(course);
+                const courseEntries = maintenanceByCourseId.get(course.id) ?? [];
+                const scheduledCount = courseEntries.filter((e) => e.status === 'SCHEDULED').length;
+                const isExpanded = expandedCourseId === course.id;
+                const draftSpec = getMaintenanceTaskSpec(
+                  draftTaskType,
+                  course,
+                  draftTaskType === 'RAIL_ADJUSTMENT' ? draftRailOffset : null
+                );
+
+                return (
+                  <article
+                    key={course.id}
+                    className={`rounded-2xl border bg-[#f8f5ee] p-5 shadow-sm space-y-3 transition-colors ${
+                      course.isLicensed
+                        ? 'border-[#d5ccba]'
+                        : 'border-[#c59b27]/60 bg-[#f4efe3]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 mb-1.5 flex-wrap">
+                          <span className="font-mono text-[10px] font-bold rounded bg-[#0f291e] text-[#ddb74b] px-2 py-0.5">
+                            {DISCIPLINE_LABEL[course.discipline]}
                           </span>
+                          <span
+                            className={`font-mono text-[10px] font-bold rounded px-2 py-0.5 inline-flex items-center gap-1 ${
+                              course.isLicensed
+                                ? 'bg-[#e4f0e9] text-[#1e6f4e] border border-[#1e6f4e]/30'
+                                : 'bg-[#ede8dc] text-[#5c5142] border border-[#c59b27]/40'
+                            }`}
+                          >
+                            {course.isLicensed ? (
+                              <>
+                                <ShieldCheck className="h-3 w-3" /> LICENSED
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="h-3 w-3" /> UNLICENSED
+                              </>
+                            )}
+                          </span>
+                          <span className="font-mono text-[10px] font-bold rounded bg-[#f5ebd0] text-[#0f291e] border border-[#c59b27]/50 px-2 py-0.5">
+                            {formatRailSettingLabel(course.activeRailOffsetFt)}
+                          </span>
+                          <span className="font-mono text-[10px] font-bold rounded bg-[#ede8dc] text-[#4f5752] px-2 py-0.5 inline-flex items-center gap-1">
+                            <MapPin className="h-3 w-3" />{' '}
+                            {catalogMeta ? `${catalogMeta.city}, ${course.country}` : course.country}
+                          </span>
+                          {catalogMeta && (
+                            <span className="font-mono text-[9.5px] font-bold rounded bg-[#fffcf7] text-[#8c6b14] border border-[#d5ccba] px-2 py-0.5">
+                              {catalogMeta.direction}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="font-serif text-xl font-bold text-[#0f291e]">{course.name}</h3>
+                        <p className="text-xs text-[#4f5752] inline-flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span>{course.surface}</span>
+                          <span>·</span>
+                          <span>{course.homeRegion.replace(/_/g, ' ')}</span>
+                          <span>·</span>
+                          <CloudRain className="h-3 w-3 text-[#8c6b14]" />
+                          <span>
+                            {course.weatherForecast} ({course.currentGoing})
+                          </span>
+                        </p>
+                        {catalogMeta && (
+                          <p className="text-[11px] text-[#6d746f] mt-1">{catalogMeta.geometryNote}</p>
                         )}
                       </div>
-                      <h3 className="font-serif text-xl font-bold text-[#0f291e]">{course.name}</h3>
-                      <p className="text-xs text-[#4f5752] inline-flex items-center gap-1.5 mt-0.5 flex-wrap">
-                        <span>{course.surface}</span>
-                        <span>·</span>
-                        <span>{course.homeRegion.replace(/_/g, ' ')}</span>
-                        <span>·</span>
-                        <CloudRain className="h-3 w-3 text-[#8c6b14]" />
-                        <span>
-                          {course.weatherForecast} ({course.currentGoing})
-                        </span>
-                      </p>
-                      {catalogMeta && (
-                        <p className="text-[11px] text-[#6d746f] mt-1">{catalogMeta.geometryNote}</p>
-                      )}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {Array.from({ length: 5 }, (_, i) => (
+                          <Star
+                            key={i}
+                            className={`h-4 w-4 ${
+                              i < course.prestige
+                                ? 'text-[#c59b27] fill-[#c59b27]'
+                                : 'text-[#d5ccba]'
+                            }`}
+                          />
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {Array.from({ length: 5 }, (_, i) => (
-                        <Star
-                          key={i}
-                          className={`h-4 w-4 ${
-                            i < course.prestige
-                              ? 'text-[#c59b27] fill-[#c59b27]'
-                              : 'text-[#d5ccba]'
-                          }`}
-                        />
+
+                    {/* Authentic Distance Presets */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8c6b14] mr-1">
+                        Distances:
+                      </span>
+                      {presets.map((dist) => (
+                        <span
+                          key={dist}
+                          className="rounded-md border border-[#d5ccba] bg-[#fffcf7] px-2 py-0.5 font-mono text-[10px] font-bold text-[#0f291e]"
+                        >
+                          {formatPresetChipLabel(dist, course.discipline)}
+                        </span>
                       ))}
                     </div>
-                  </div>
 
-                  {/* Authentic Distance Presets */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8c6b14] mr-1">
-                      Distances:
-                    </span>
-                    {presets.map((dist) => (
-                      <span
-                        key={dist}
-                        className="rounded-md border border-[#d5ccba] bg-[#fffcf7] px-2 py-0.5 font-mono text-[10px] font-bold text-[#0f291e]"
-                      >
-                        {formatPresetChipLabel(dist, course.discipline)}
-                      </span>
-                    ))}
-                  </div>
+                    {/* Surface Telemetry & Financials Slate Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl bg-[#1b2328] p-3 font-mono text-xs text-[#e6ebf0]">
+                      <div>
+                        <p className="text-[9px] text-[#9aa7b0] uppercase">Purse Pool</p>
+                        <p className="text-xs font-bold text-[#ddb74b]">
+                          {formatUsdCompact(course.pursePool)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-[#9aa7b0] uppercase">Upkeep / Yr</p>
+                        <p className="text-xs font-bold text-[#7ad9a8]">
+                          {formatUsdCompact(course.maintenanceBudget)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-[#9aa7b0] uppercase">Compaction</p>
+                        <p className="text-xs font-bold text-[#f8f5ee]">
+                          {course.telemetry.compactionIndex} · {course.telemetry.moisturePercent}% H₂O
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] text-[#9aa7b0] uppercase">Penetrometer</p>
+                        <p className="text-xs font-bold text-[#f8f5ee]">
+                          {course.telemetry.penetrometerReading.toFixed(1)} · {course.telemetry.cushionDepthInches.toFixed(1)}&quot;
+                        </p>
+                      </div>
+                    </div>
 
-                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#1b2328] p-3 font-mono text-xs text-[#e6ebf0]">
-                    <div>
-                      <p className="text-[10px] text-[#9aa7b0] uppercase">Annual Purse Pool</p>
-                      <p className="text-sm font-bold text-[#ddb74b]">
-                        {formatUsdCompact(course.pursePool)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] text-[#9aa7b0] uppercase">Maintenance Budget</p>
-                      <p className="text-sm font-bold text-[#7ad9a8]">
-                        {formatUsdCompact(course.maintenanceBudget)}
-                      </p>
-                    </div>
-                  </div>
+                    {/* Licensed vs Unlicensed Action Footer */}
+                    {course.isLicensed ? (
+                      <div className="space-y-3 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 text-xs text-[#4f5752]">
+                            <HeartPulse className="h-3.5 w-3.5 text-[#1e6f4e]" /> Affiliation:{' '}
+                            <strong className="font-mono text-[#0f291e]">
+                              {formatUsdCompact(course.annualAffiliationFeeUsd)}/yr
+                            </strong>
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                adjustTrackMaintenanceBudget(
+                                  course.id,
+                                  course.maintenanceBudget - 150_000
+                                )
+                              }
+                              className="rounded-lg border border-[#d5ccba] bg-[#ede8dc] px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#4f5752] hover:bg-[#e0d8c8]"
+                            >
+                              -$150k
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                adjustTrackMaintenanceBudget(
+                                  course.id,
+                                  course.maintenanceBudget + 200_000
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#0f291e] px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
+                            >
+                              <Wrench className="h-3 w-3" /> +$200k
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedCourseId(isExpanded ? null : course.id);
+                                setDraftWeek(Math.min(48, Math.max(1, currentWeek + 1)));
+                                setDraftNotes('');
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-bold transition-colors ${
+                                isExpanded
+                                  ? 'border-[#c59b27] bg-[#c59b27] text-[#0f291e]'
+                                  : 'border-[#c59b27] bg-[#f5ebd0] text-[#0f291e] hover:bg-[#e9d7a5]'
+                              }`}
+                            >
+                              <CalendarClock className="h-3 w-3" />
+                              Maintenance ({courseEntries.length}
+                              {scheduledCount > 0 ? ` · ${scheduledCount} due` : ''})
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="inline-flex items-center gap-1 text-xs text-[#4f5752]">
-                      <HeartPulse className="h-3.5 w-3.5 text-[#1e6f4e]" /> Adjust footing budget:
-                    </span>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget - 150_000)
-                        }
-                        className="rounded-lg border border-[#d5ccba] bg-[#ede8dc] px-3 py-1.5 font-mono text-[11px] font-bold text-[#4f5752] hover:bg-[#e0d8c8]"
-                      >
-                        -$150k
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          adjustTrackMaintenanceBudget(course.id, course.maintenanceBudget + 200_000)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#0f291e] px-3 py-1.5 font-mono text-[11px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
-                      >
-                        <Wrench className="h-3 w-3" /> +$200k
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+                        {/* Expandable Maintenance Schedule & History Log Drawer */}
+                        {isExpanded && (
+                          <div className="rounded-xl border border-[#c59b27]/60 bg-[#fffcf7] p-4 space-y-4">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="font-serif text-sm font-bold text-[#0f291e]">
+                                Maintenance Schedule &amp; History Log
+                              </h4>
+                              <span className="font-mono text-[10px] text-[#707873]">
+                                Season {seasonYear} · Current Week {currentWeek}
+                              </span>
+                            </div>
+
+                            {/* Quick-Schedule Form */}
+                            <div className="rounded-lg border border-[#d5ccba] bg-[#f8f5ee] p-3 space-y-3">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <label className="block">
+                                  <span className="font-mono text-[9.5px] font-bold uppercase text-[#707873]">
+                                    Task Type
+                                  </span>
+                                  <select
+                                    value={draftTaskType}
+                                    onChange={(e) =>
+                                      setDraftTaskType(e.target.value as MaintenanceTaskType)
+                                    }
+                                    className="mt-1 w-full rounded-lg border border-[#c9bfa7] bg-white px-2 py-1.5 font-mono text-[11px] text-[#0f291e]"
+                                  >
+                                    {MAINTENANCE_TASK_TYPES.map((t) => (
+                                      <option key={t} value={t}>
+                                        {MAINTENANCE_TASK_LABELS[t]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+
+                                <label className="block">
+                                  <span className="font-mono text-[9.5px] font-bold uppercase text-[#707873]">
+                                    Scheduled Week (1–48)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={48}
+                                    value={draftWeek}
+                                    onChange={(e) =>
+                                      setDraftWeek(
+                                        Math.max(1, Math.min(48, Number(e.target.value) || currentWeek))
+                                      )
+                                    }
+                                    className="mt-1 w-full rounded-lg border border-[#c9bfa7] bg-white px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-[#0f291e]"
+                                  />
+                                </label>
+
+                                {draftTaskType === 'RAIL_ADJUSTMENT' ? (
+                                  <label className="block">
+                                    <span className="font-mono text-[9.5px] font-bold uppercase text-[#707873]">
+                                      Rail Offset (ft)
+                                    </span>
+                                    <select
+                                      value={draftRailOffset}
+                                      onChange={(e) =>
+                                        setDraftRailOffset(Number(e.target.value) as RailSettingOffsetFt)
+                                      }
+                                      className="mt-1 w-full rounded-lg border border-[#c9bfa7] bg-white px-2 py-1.5 font-mono text-[11px] text-[#0f291e]"
+                                    >
+                                      {RAIL_SETTING_OFFSETS_FT.map((ft) => (
+                                        <option key={ft} value={ft}>
+                                          {formatRailSettingLabel(ft)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                ) : (
+                                  <div className="rounded-lg border border-[#e0d8c8] bg-[#ede8dc]/70 px-2.5 py-1.5 flex flex-col justify-center">
+                                    <span className="font-mono text-[9px] uppercase text-[#707873]">
+                                      Est. Fee
+                                    </span>
+                                    <span className="font-mono text-xs font-bold text-[#0f291e] tabular-nums">
+                                      {formatUsd(draftSpec.costUsd)}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+
+                              <input
+                                type="text"
+                                value={draftNotes}
+                                onChange={(e) => setDraftNotes(e.target.value)}
+                                placeholder="Optional steward notes (e.g., protect inside turn after rain)..."
+                                className="w-full rounded-lg border border-[#c9bfa7] bg-white px-2.5 py-1.5 text-xs text-[#0f291e]"
+                              />
+
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[10px] font-mono">
+                                <span className="text-[#4f5752]">
+                                  Cost <strong className="text-[#0f291e]">{formatUsd(draftSpec.costUsd)}</strong>
+                                  {' · '}Comp {draftSpec.compactionDelta >= 0 ? '+' : ''}
+                                  {draftSpec.compactionDelta}
+                                  {' · '}H₂O {draftSpec.moistureDelta >= 0 ? '+' : ''}
+                                  {draftSpec.moistureDelta}%
+                                  {' · '}Pen {draftSpec.penetrometerDelta >= 0 ? '+' : ''}
+                                  {draftSpec.penetrometerDelta}
+                                  {' · '}Welfare +{draftSpec.welfareSafetyBonus}
+                                </span>
+                                <div className="flex gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const res = scheduleTrackMaintenance({
+                                        racecourseId: course.id,
+                                        scheduledWeek: draftWeek,
+                                        taskType: draftTaskType,
+                                        railOffsetFt:
+                                          draftTaskType === 'RAIL_ADJUSTMENT'
+                                            ? draftRailOffset
+                                            : null,
+                                        stewardNotes: draftNotes,
+                                        executeImmediately: false,
+                                      });
+                                      if (!res.ok) {
+                                        flashCourseNotice(res.error ?? 'Could not schedule task.', 'err');
+                                        return;
+                                      }
+                                      setDraftNotes('');
+                                      flashCourseNotice(
+                                        `Scheduled ${draftSpec.label} at ${course.name} for Week ${draftWeek}.`
+                                      );
+                                    }}
+                                    className="rounded-lg border border-[#0f291e] bg-[#f5ebd0] px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#0f291e] hover:bg-[#e9d7a5]"
+                                  >
+                                    Schedule Task
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const res = scheduleTrackMaintenance({
+                                        racecourseId: course.id,
+                                        scheduledWeek: currentWeek,
+                                        taskType: draftTaskType,
+                                        railOffsetFt:
+                                          draftTaskType === 'RAIL_ADJUSTMENT'
+                                            ? draftRailOffset
+                                            : null,
+                                        stewardNotes: draftNotes,
+                                        executeImmediately: true,
+                                      });
+                                      if (!res.ok) {
+                                        flashCourseNotice(res.error ?? 'Could not execute task.', 'err');
+                                        return;
+                                      }
+                                      setDraftNotes('');
+                                      flashCourseNotice(
+                                        `Executed ${draftSpec.label} at ${course.name} (${formatUsd(draftSpec.costUsd)}).`
+                                      );
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0f291e] px-2.5 py-1.5 font-mono text-[10px] font-bold text-[#ddb74b] hover:bg-[#1a4331]"
+                                  >
+                                    <Play className="h-3 w-3" /> Execute Now
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Chronological Log */}
+                            <div className="space-y-1.5">
+                              <p className="font-mono text-[9.5px] font-bold uppercase tracking-wider text-[#707873]">
+                                Chronological Work Log ({courseEntries.length})
+                              </p>
+                              {courseEntries.length === 0 ? (
+                                <p className="font-mono text-[10px] text-[#6d746f] py-2">
+                                  No maintenance records logged for this venue yet.
+                                </p>
+                              ) : (
+                                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                                  {courseEntries.map((entry) => (
+                                    <div
+                                      key={entry.id}
+                                      className="rounded-lg border border-[#e0d8c8] bg-[#1b2328] px-3 py-2 font-mono text-[10px] text-[#e6ebf0] flex flex-col gap-1"
+                                    >
+                                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span
+                                            className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                              entry.status === 'COMPLETED'
+                                                ? 'bg-[#1e6f4e] text-white'
+                                                : entry.status === 'SCHEDULED'
+                                                  ? 'bg-[#c59b27] text-[#0f291e]'
+                                                  : 'bg-[#4f5752] text-[#e6ebf0]'
+                                            }`}
+                                          >
+                                            {entry.status}
+                                          </span>
+                                          <span className="font-bold text-[#ddb74b]">
+                                            {entry.seasonYear}-W
+                                            {entry.status === 'COMPLETED' && entry.completedWeek !== null
+                                              ? entry.completedWeek
+                                              : entry.scheduledWeek}
+                                          </span>
+                                          <span className="text-white font-bold">
+                                            {MAINTENANCE_TASK_SHORT[entry.taskType]}
+                                          </span>
+                                          {entry.railOffsetFt !== null && (
+                                            <span className="text-[#7ad9a8]">
+                                              (+{entry.railOffsetFt} ft)
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                          <span className="tabular-nums text-[#ddb74b]">
+                                            {formatUsdCompact(entry.costUsd)}
+                                          </span>
+                                          {entry.status === 'SCHEDULED' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const res = cancelTrackMaintenance(entry.id);
+                                                if (!res.ok) {
+                                                  flashCourseNotice(
+                                                    res.error ?? 'Could not cancel task.',
+                                                    'err'
+                                                  );
+                                                  return;
+                                                }
+                                                flashCourseNotice(
+                                                  `Cancelled scheduled ${MAINTENANCE_TASK_LABELS[entry.taskType]} at ${course.name}.`
+                                                );
+                                              }}
+                                              className="rounded border border-[#f0a3ad]/50 px-1.5 py-0.5 text-[9px] font-bold text-[#f0a3ad] hover:bg-[#5c1a23]"
+                                            >
+                                              Cancel
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <p className="text-[9.5px] text-[#9aa7b0] leading-snug">
+                                        {entry.stewardNotes}
+                                      </p>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-2 border-t border-[#d5ccba]">
+                        <div className="text-xs text-[#4f5752]">
+                          <span className="font-mono text-[10px] uppercase text-[#8c6b14] block">
+                            Unlicensed International Catalog Venue
+                          </span>
+                          <span>
+                            Unlocks Calendar fixtures, match races &amp; hospitality · Affiliation{' '}
+                            <strong className="font-mono text-[#0f291e]">
+                              {formatUsdCompact(course.annualAffiliationFeeUsd)}/yr
+                            </strong>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = licenseCourse(course.id);
+                            if (!res.ok) {
+                              flashCourseNotice(res.error ?? 'Could not license venue.', 'err');
+                              return;
+                            }
+                            flashCourseNotice(
+                              `${course.name} licensed for ${formatUsd(course.licenseFeeUsd)} and unlocked in Calendar fixture pickers.`
+                            );
+                          }}
+                          disabled={treasury < course.licenseFeeUsd}
+                          className={`shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 font-mono text-xs font-bold transition-colors ${
+                            treasury >= course.licenseFeeUsd
+                              ? 'bg-[#0f291e] text-[#ddb74b] border border-[#c59b27] hover:bg-[#1a4331]'
+                              : 'bg-[#d5ccba] text-[#6d746f] cursor-not-allowed'
+                          }`}
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          License Course ({formatUsdCompact(course.licenseFeeUsd)})
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
           </section>
         )}
       </main>

@@ -6,8 +6,13 @@
 
 import { getCourseCapitalModifiers } from './academyCapitalEngine';
 import { getWeatherFrontTelemetryDelta } from './filmRoomWeatherEngine';
+import {
+  processScheduledMaintenanceForWeek,
+  type MaintenanceWeeklyTickResult,
+} from './trackMaintenanceEngine';
 import type { TrackCapitalProject } from '../types/academyAndCapital';
 import type { RegionalWeatherFront } from '../types/filmRoomAndWeather';
+import type { TrackMaintenanceEntry } from '../types/trackMaintenanceAndLicensing';
 import type {
   OperationsWeeklySummary,
   ProtocolTierSpec,
@@ -904,7 +909,10 @@ export function processOperationsWeeklyTick(params: {
   publicTrust: number;
   horseWelfareRating: number;
   recentNetCashflow: number;
-}): OperationsWeeklySummary {
+  maintenanceLog?: TrackMaintenanceEntry[];
+  maintenanceDueSeasonYear?: number;
+  maintenanceDueWeek?: number;
+}): OperationsWeeklySummary & { maintenanceTick?: MaintenanceWeeklyTickResult } {
   const {
     seasonYear,
     nextWeek,
@@ -916,13 +924,28 @@ export function processOperationsWeeklyTick(params: {
     schedule,
     horseWelfareRating,
     recentNetCashflow,
+    maintenanceLog,
+    maintenanceDueSeasonYear,
+    maintenanceDueWeek,
   } = params;
 
-  const newsEntries: OperationsWeeklySummary['newsEntries'] = [];
+  const maintenanceTick = Array.isArray(maintenanceLog)
+    ? processScheduledMaintenanceForWeek({
+        seasonYear: maintenanceDueSeasonYear ?? seasonYear,
+        week: maintenanceDueWeek ?? nextWeek,
+        racecourses,
+        maintenanceLog,
+      })
+    : undefined;
+  const effectiveRacecourses = maintenanceTick ? maintenanceTick.racecourses : racecourses;
+
+  const newsEntries: OperationsWeeklySummary['newsEntries'] = maintenanceTick
+    ? [...maintenanceTick.newsEntries]
+    : [];
   const horsesUpdatedRegions: { horseId: string; region: TravelRegion }[] = [];
   const horsesById = new Map(horses.map((h) => [h.id, h]));
   let trustDelta = 0;
-  let welfareDelta = 0;
+  let welfareDelta = maintenanceTick ? maintenanceTick.welfareDelta : 0;
 
   // 1. Advance Quarantine Shipments
   const updatedShipments: QuarantineShipment[] = shipments.map((shp) => {
@@ -1012,7 +1035,7 @@ export function processOperationsWeeklyTick(params: {
   let nextVetRecords = runPreRaceVetExamsForWeek(
     nextWeek,
     schedule,
-    racecourses,
+    effectiveRacecourses,
     horses,
     updatedShipments,
     vetRecords,
@@ -1022,7 +1045,7 @@ export function processOperationsWeeklyTick(params: {
     nextVetRecords = runPreRaceVetExamsForWeek(
       nextWeek + 1,
       schedule,
-      racecourses,
+      effectiveRacecourses,
       horses,
       updatedShipments,
       nextVetRecords,
@@ -1044,9 +1067,11 @@ export function processOperationsWeeklyTick(params: {
   // 3. Advance Syndicate Politics & Breakaway Risk
   const heldCount = updatedShipments.filter((s) => s.status === 'HELD').length;
   const activeCorridors = updatedShipments.filter((s) => s.status === 'CLEARED' || s.status === 'IN_TRANSIT').length;
+  const licensedForCompaction = effectiveRacecourses.filter((c) => c.isLicensed !== false);
+  const compactionPool = licensedForCompaction.length > 0 ? licensedForCompaction : effectiveRacecourses;
   const avgCompaction =
-    racecourses.reduce((sum, c) => sum + c.telemetry.compactionIndex, 0) /
-    Math.max(1, racecourses.length);
+    compactionPool.reduce((sum, c) => sum + c.telemetry.compactionIndex, 0) /
+    Math.max(1, compactionPool.length);
 
   const updatedSyndicates: SyndicateFaction[] = syndicates.map((syn) => {
     let satDelta = 0;
@@ -1098,5 +1123,6 @@ export function processOperationsWeeklyTick(params: {
     trustDelta,
     welfareDelta,
     newsEntries,
+    ...(maintenanceTick ? { maintenanceTick } : {}),
   };
 }

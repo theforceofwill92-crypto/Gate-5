@@ -168,9 +168,23 @@ import type {
 import { sanitizeHorseAptitudes } from '../types/aptitudesAndTracks';
 import {
   buildRacecourseFromCatalogEntry,
+  computeDefaultAnnualAffiliationFeeUsd,
+  computeDefaultLicenseFeeUsd,
   getTrackCatalogEntryById,
+  getTrackDistancePresets,
   GLOBAL_TRACK_CATALOG,
+  isStarterLicensedCourse,
 } from '../data/globalTrackCatalog';
+import {
+  createStarterMaintenanceLog,
+} from './trackMaintenanceEngine';
+import {
+  isValidRailOffsetFt,
+  normalizeRailOffsetFt,
+  type MaintenanceTaskType,
+  type TrackMaintenanceEntry,
+  type TrackMaintenanceStatus,
+} from '../types/trackMaintenanceAndLicensing';
 import {
   CALENDAR_PRESET_TEMPLATES,
   DEFAULT_CALENDAR_PRESET_ID,
@@ -701,6 +715,7 @@ export interface AuditedStateCollections {
   executiveHistory: WeeklyExecutiveSnapshot[];
   deferredInboxIdsByWeek: DeferredInboxIdsByWeek;
   activeCalendarPresetId: CalendarPresetId;
+  maintenanceLog: TrackMaintenanceEntry[];
   diagnostics: DiagnosticCheckResult[];
 }
 
@@ -771,16 +786,48 @@ export function runSaveStateMigrationAndAudit(
     const hasPresets =
       Array.isArray(course.distancePresetsFurlongs) &&
       course.distancePresetsFurlongs.length > 0;
-    if (!hasRegion || !hasTelemetry || (!hasPresets && catalogMeta)) courseRepairs += 1;
+    const hasLicensedFlag = typeof course.isLicensed === 'boolean';
+    const hasLicenseFee =
+      typeof course.licenseFeeUsd === 'number' &&
+      Number.isFinite(course.licenseFeeUsd) &&
+      course.licenseFeeUsd >= 0;
+    const hasAffiliationFee =
+      typeof course.annualAffiliationFeeUsd === 'number' &&
+      Number.isFinite(course.annualAffiliationFeeUsd) &&
+      course.annualAffiliationFeeUsd >= 0;
+    const hasValidRail = isValidRailOffsetFt(course.activeRailOffsetFt);
+    if (
+      !hasRegion ||
+      !hasTelemetry ||
+      !hasPresets ||
+      !hasLicensedFlag ||
+      !hasLicenseFee ||
+      !hasAffiliationFee ||
+      !hasValidRail
+    ) {
+      courseRepairs += 1;
+    }
     const baseRegion =
       course.homeRegion ??
       catalogMeta?.homeRegion ??
       (course.country === 'USA' ? 'NORTH_AMERICA' : 'EUROPE');
     const distancePresetsFurlongs = hasPresets
-      ? [...(course.distancePresetsFurlongs as number[])]
+      ? [...course.distancePresetsFurlongs]
       : catalogMeta
         ? [...catalogMeta.distancePresetsFurlongs]
-        : undefined;
+        : [...getTrackDistancePresets(course)];
+    const isLicensed = hasLicensedFlag
+      ? course.isLicensed
+      : isStarterLicensedCourse(course.id);
+    const licenseFeeUsd = hasLicenseFee
+      ? Math.round(course.licenseFeeUsd)
+      : computeDefaultLicenseFeeUsd(course.prestige);
+    const annualAffiliationFeeUsd = hasAffiliationFee
+      ? Math.round(course.annualAffiliationFeeUsd)
+      : computeDefaultAnnualAffiliationFeeUsd(course.prestige);
+    const activeRailOffsetFt = hasValidRail
+      ? course.activeRailOffsetFt
+      : normalizeRailOffsetFt(course.activeRailOffsetFt);
     const telemetry = course.telemetry
       ? {
           ...course.telemetry,
@@ -799,12 +846,27 @@ export function runSaveStateMigrationAndAudit(
           compactionIndex: 45,
           lastInspectedWeek: currentWeek,
         };
-    return { ...course, homeRegion: baseRegion, distancePresetsFurlongs, telemetry };
+    return {
+      ...course,
+      homeRegion: baseRegion,
+      isLicensed,
+      licenseFeeUsd,
+      annualAffiliationFeeUsd,
+      activeRailOffsetFt,
+      distancePresetsFurlongs,
+      telemetry,
+    };
   });
   const courseIds = new Set(racecourses.map((c) => c.id));
   for (const catalogEntry of GLOBAL_TRACK_CATALOG) {
     if (!courseIds.has(catalogEntry.id)) {
-      racecourses.push(buildRacecourseFromCatalogEntry(catalogEntry, currentWeek));
+      racecourses.push(
+        buildRacecourseFromCatalogEntry(
+          catalogEntry,
+          currentWeek,
+          isStarterLicensedCourse(catalogEntry.id)
+        )
+      );
       courseIds.add(catalogEntry.id);
       coursesAdded += 1;
     }
@@ -1882,6 +1944,92 @@ export function runSaveStateMigrationAndAudit(
       : `Preset ${activeCalendarPresetId} verified OK.`,
   });
 
+  // Track Maintenance Schedule & History Log backfill
+  const validTaskTypes = new Set<MaintenanceTaskType>([
+    'SOIL_AERATION',
+    'RAIL_ADJUSTMENT',
+    'WEATHER_REMEDIATION',
+  ]);
+  const validMntStatuses = new Set<TrackMaintenanceStatus>([
+    'SCHEDULED',
+    'COMPLETED',
+    'CANCELLED',
+  ]);
+  const rawMaintenanceMissing = !Array.isArray(raw.maintenanceLog);
+  let maintenanceRepaired = 0;
+  const maintenanceLog: TrackMaintenanceEntry[] = rawMaintenanceMissing
+    ? createStarterMaintenanceLog(racecourses, seasonYear, currentWeek)
+    : (raw.maintenanceLog as unknown[])
+        .map((item, idx): TrackMaintenanceEntry | null => {
+          if (!item || typeof item !== 'object') {
+            maintenanceRepaired += 1;
+            return null;
+          }
+          const e = item as Partial<TrackMaintenanceEntry>;
+          if (typeof e.racecourseId !== 'string' || !courseIds.has(e.racecourseId)) {
+            maintenanceRepaired += 1;
+            return null;
+          }
+          const taskType: MaintenanceTaskType =
+            e.taskType && validTaskTypes.has(e.taskType)
+              ? e.taskType
+              : 'SOIL_AERATION';
+          const status: TrackMaintenanceStatus =
+            e.status && validMntStatuses.has(e.status)
+              ? e.status
+              : 'SCHEDULED';
+          const scheduledWeek = Math.max(
+            1,
+            Math.min(48, Math.round(safeNumber(e.scheduledWeek, currentWeek)))
+          );
+          const completedWeek =
+            typeof e.completedWeek === 'number' && Number.isFinite(e.completedWeek)
+              ? Math.max(1, Math.min(48, Math.round(e.completedWeek)))
+              : null;
+          const railOffsetFt =
+            taskType === 'RAIL_ADJUSTMENT'
+              ? normalizeRailOffsetFt(e.railOffsetFt)
+              : null;
+          if (
+            taskType !== e.taskType ||
+            status !== e.status ||
+            scheduledWeek !== e.scheduledWeek ||
+            completedWeek !== e.completedWeek
+          ) {
+            maintenanceRepaired += 1;
+          }
+          return {
+            id: typeof e.id === 'string' && e.id.length > 0 ? e.id : `mnt_mig_${idx}_${Date.now()}`,
+            racecourseId: e.racecourseId,
+            seasonYear: Math.max(1950, Math.round(safeNumber(e.seasonYear, seasonYear))),
+            scheduledWeek,
+            completedWeek,
+            taskType,
+            railOffsetFt,
+            costUsd: Math.max(0, Math.round(safeNumber(e.costUsd, 50_000))),
+            compactionDelta: safeNumber(e.compactionDelta, 0),
+            moistureDelta: safeNumber(e.moistureDelta, 0),
+            penetrometerDelta: safeNumber(e.penetrometerDelta, 0),
+            welfareSafetyBonus: Math.round(safeNumber(e.welfareSafetyBonus, 0)),
+            status,
+            stewardNotes:
+              typeof e.stewardNotes === 'string' ? e.stewardNotes : 'Migrated maintenance record.',
+          };
+        })
+        .filter((x): x is TrackMaintenanceEntry => x !== null)
+        .slice(0, 240);
+
+  diagnostics.push({
+    key: 'maintenance_log',
+    label: 'Track Maintenance & Licensing Ledger',
+    status: rawMaintenanceMissing || maintenanceRepaired > 0 ? 'REPAIRED' : 'OK',
+    detail: rawMaintenanceMissing
+      ? `Seeded starter maintenance log (${maintenanceLog.length} entries) and verified ${racecourses.filter((c) => c.isLicensed).length}/${racecourses.length} licensed courses.`
+      : maintenanceRepaired > 0
+        ? `Repaired ${maintenanceRepaired} malformed/orphaned maintenance log entry(s) (${maintenanceLog.length} kept).`
+        : `${maintenanceLog.length} maintenance entries verified (${racecourses.filter((c) => c.isLicensed).length}/${racecourses.length} courses licensed).`,
+  });
+
   const openHighSeverityAlerts = oddsAlerts.filter(
     (a) => a.status === 'OPEN' && a.severity === 'CRITICAL'
   ).length;
@@ -1958,6 +2106,7 @@ export function runSaveStateMigrationAndAudit(
     executiveHistory,
     deferredInboxIdsByWeek,
     activeCalendarPresetId,
+    maintenanceLog,
     diagnostics,
   };
 }

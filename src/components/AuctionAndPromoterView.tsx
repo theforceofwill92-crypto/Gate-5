@@ -917,7 +917,7 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
 
                   <label className="block">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-[#524c3e] font-bold">
-                      Host Racecourse
+                      Host Racecourse (Licensed)
                     </span>
                     <select
                       value={matchCourseId}
@@ -925,11 +925,17 @@ export const AuctionAndPromoterView: React.FC<AuctionAndPromoterViewProps> = ({
                       className="mt-1 w-full rounded-lg border border-[#c9bfa7] bg-[#f8f5ee] px-3 py-2 text-xs font-mono text-[#0f291e]"
                     >
                       {racecourses.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.surface} · {c.homeRegion.replace('_', ' ')})
+                        <option key={c.id} value={c.id} disabled={!c.isLicensed}>
+                          {c.name} ({c.surface} · {c.homeRegion.replace('_', ' ')}
+                          {c.isLicensed ? '' : ' · Unlicensed'})
                         </option>
                       ))}
                     </select>
+                    {racecourses.some((c) => !c.isLicensed) && (
+                      <p className="mt-1 font-mono text-[9.5px] text-[#8c6b14]">
+                        License additional venues in Registry → Courses to host match races there.
+                      </p>
+                    )}
                   </label>
 
                   <label className="block">

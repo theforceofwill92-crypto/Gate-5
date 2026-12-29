@@ -6,6 +6,7 @@
 
 import type { HorseAptitudes } from './aptitudesAndTracks';
 import type { SurfaceTelemetry, TravelRegion } from './expansion';
+import type { RailSettingOffsetFt } from './trackMaintenanceAndLicensing';
 
 export type Discipline =
   | 'FLAT_TURF'
@@ -142,8 +143,16 @@ export interface Racecourse {
   maintenanceBudget: number;
   /** Geographic quarantine region where the racecourse resides. */
   homeRegion: TravelRegion;
-  /** Optional authentic race distance presets in furlongs for this venue's geometry. */
-  distancePresetsFurlongs?: number[];
+  /** Whether this venue currently holds an active league sanctioning license. */
+  isLicensed: boolean;
+  /** One-time sanctioning fee required to license an affiliated international venue. */
+  licenseFeeUsd: number;
+  /** Annual league affiliation and integrity-monitoring fee in USD. */
+  annualAffiliationFeeUsd: number;
+  /** Current temporary turf/inner rail position offset in feet (0, 9, 18, 27, or 36). */
+  activeRailOffsetFt: RailSettingOffsetFt;
+  /** Authentic race distance presets in furlongs for this venue's geometry. */
+  distancePresetsFurlongs: number[];
   /** Live physical cushion, moisture, penetrometer, and compaction telemetry. */
   telemetry: SurfaceTelemetry;
 }

@@ -164,7 +164,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [newWeek, setNewWeek] = useState<number>(Math.min(48, Math.max(1, currentWeek + 1)));
   const [newGrade, setNewGrade] = useState<RaceGrade>('G2');
   const [newCourseId, setNewCourseId] = useState<string>(
-    racecourses.find((c) => c.discipline === 'FLAT_TURF')?.id ?? racecourses[0]?.id ?? ''
+    racecourses.find((c) => c.discipline === 'FLAT_TURF' && c.isLicensed)?.id ??
+      racecourses.find((c) => c.isLicensed)?.id ??
+      racecourses[0]?.id ??
+      ''
   );
   const [newDistance, setNewDistance] = useState<number>(10);
   const [newPurse, setNewPurse] = useState<number>(750_000);
@@ -312,14 +315,30 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     ? schedule.find((r) => r.id === editDraft.raceId) ?? null
     : null;
   const editCompatibleCourses = editTargetRace
-    ? racecourses.filter((c) => c.discipline === editTargetRace.discipline)
+    ? racecourses.filter(
+        (c) =>
+          c.discipline === editTargetRace.discipline &&
+          (c.isLicensed || c.id === editTargetRace.racecourseId)
+      )
     : [];
-  const editDistancePresets = editDraft
-    ? getTrackDistancePresets(editDraft.racecourseId)
+  const editUnlicensedCount = editTargetRace
+    ? racecourses.filter((c) => c.discipline === editTargetRace.discipline && !c.isLicensed).length
+    : 0;
+  const editSelectedCourse = editDraft ? courseById.get(editDraft.racecourseId) : undefined;
+  const editDistancePresets = editSelectedCourse
+    ? getTrackDistancePresets(editSelectedCourse)
     : [];
 
-  const newCompatibleCourses = racecourses.filter((c) => c.discipline === newDiscipline);
-  const newDistancePresets = getTrackDistancePresets(newCourseId);
+  const newCompatibleCourses = racecourses.filter(
+    (c) => c.discipline === newDiscipline && c.isLicensed
+  );
+  const newUnlicensedCount = racecourses.filter(
+    (c) => c.discipline === newDiscipline && !c.isLicensed
+  ).length;
+  const newSelectedCourse = courseById.get(newCourseId);
+  const newDistancePresets = newSelectedCourse
+    ? getTrackDistancePresets(newSelectedCourse)
+    : [];
 
   const renderFixtureCard = (race: ScheduledRace) => {
     const course = courseById.get(race.racecourseId);
@@ -479,7 +498,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   value={editDraft.racecourseId}
                   onChange={(e) => {
                     const nextId = e.target.value;
-                    const presets = getTrackDistancePresets(nextId);
+                    const nextCourse = courseById.get(nextId);
+                    const presets = nextCourse ? getTrackDistancePresets(nextCourse) : [];
                     const nextDist = presets.includes(editDraft.distanceFurlongs)
                       ? editDraft.distanceFurlongs
                       : presets[0] ?? editDraft.distanceFurlongs;
@@ -493,10 +513,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 >
                   {editCompatibleCourses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({REGION_SHORT[c.homeRegion]} · {c.surface})
+                      {c.name} ({REGION_SHORT[c.homeRegion]} · {c.surface}
+                      {c.isLicensed ? '' : ' · Unlicensed'})
                     </option>
                   ))}
                 </select>
+                {editUnlicensedCount > 0 && (
+                  <p className="mt-1 font-mono text-[9.5px] text-[#8c6b14]">
+                    {editUnlicensedCount} more {editTargetRace?.discipline.replace('_', ' ')} venue(s) available to license in Registry → Courses.
+                  </p>
+                )}
               </label>
 
               <div className="sm:col-span-2">
@@ -909,10 +935,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   onChange={(e) => {
                     const disc = e.target.value as Discipline;
                     setNewDiscipline(disc);
-                    const match = racecourses.find((c) => c.discipline === disc);
+                    const match =
+                      racecourses.find((c) => c.discipline === disc && c.isLicensed) ??
+                      racecourses.find((c) => c.discipline === disc);
                     if (match) {
                       setNewCourseId(match.id);
-                      const presets = getTrackDistancePresets(match.id);
+                      const presets = getTrackDistancePresets(match);
                       if (presets[0]) setNewDistance(presets[0]);
                     }
                   }}
@@ -927,13 +955,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </label>
 
               <label className="block sm:col-span-2">
-                <span className="font-mono text-[10px] uppercase text-[#707873]">Racecourse</span>
+                <span className="font-mono text-[10px] uppercase text-[#707873]">
+                  Licensed Racecourse
+                </span>
                 <select
                   value={newCourseId}
                   onChange={(e) => {
                     const nextId = e.target.value;
                     setNewCourseId(nextId);
-                    const presets = getTrackDistancePresets(nextId);
+                    const nextCourse = courseById.get(nextId);
+                    const presets = nextCourse ? getTrackDistancePresets(nextCourse) : [];
                     if (presets[0]) setNewDistance(presets[0]);
                   }}
                   className="mt-1 w-full rounded-lg border border-[#c9bfa7] bg-white px-3 py-1.5 font-mono text-xs text-[#0f291e]"
@@ -944,6 +975,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </option>
                   ))}
                 </select>
+                {newUnlicensedCount > 0 && (
+                  <p className="mt-1 font-mono text-[9.5px] text-[#8c6b14]">
+                    {newUnlicensedCount} additional {newDiscipline.replace('_', ' ')} venue(s) locked — license in Registry → Courses.
+                  </p>
+                )}
               </label>
 
               <label className="block">
