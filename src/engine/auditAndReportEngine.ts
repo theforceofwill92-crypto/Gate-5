@@ -168,13 +168,14 @@ import type {
 import { sanitizeHorseAptitudes } from '../types/aptitudesAndTracks';
 import {
   buildRacecourseFromCatalogEntry,
-  computeDefaultAnnualAffiliationFeeUsd,
-  computeDefaultLicenseFeeUsd,
+  getCatalogAnnualAffiliationFeeUsd,
+  getCatalogLicenseFeeUsd,
   getTrackCatalogEntryById,
   getTrackDistancePresets,
   GLOBAL_TRACK_CATALOG,
   isStarterLicensedCourse,
 } from '../data/globalTrackCatalog';
+import { validateNoRepeatRotation } from './rotationSchedulerEngine';
 import {
   createStarterMaintenanceLog,
 } from './trackMaintenanceEngine';
@@ -821,10 +822,14 @@ export function runSaveStateMigrationAndAudit(
       : isStarterLicensedCourse(course.id);
     const licenseFeeUsd = hasLicenseFee
       ? Math.round(course.licenseFeeUsd)
-      : computeDefaultLicenseFeeUsd(course.prestige);
+      : catalogMeta
+        ? getCatalogLicenseFeeUsd(catalogMeta)
+        : 550_000;
     const annualAffiliationFeeUsd = hasAffiliationFee
       ? Math.round(course.annualAffiliationFeeUsd)
-      : computeDefaultAnnualAffiliationFeeUsd(course.prestige);
+      : catalogMeta
+        ? getCatalogAnnualAffiliationFeeUsd(catalogMeta)
+        : 110_000;
     const activeRailOffsetFt = hasValidRail
       ? course.activeRailOffsetFt
       : normalizeRailOffsetFt(course.activeRailOffsetFt);
@@ -2028,6 +2033,17 @@ export function runSaveStateMigrationAndAudit(
       : maintenanceRepaired > 0
         ? `Repaired ${maintenanceRepaired} malformed/orphaned maintenance log entry(s) (${maintenanceLog.length} kept).`
         : `${maintenanceLog.length} maintenance entries verified (${racecourses.filter((c) => c.isLicensed).length}/${racecourses.length} courses licensed).`,
+  });
+
+  const rotationCheck = validateNoRepeatRotation(schedule, racecourses);
+  diagnostics.push({
+    key: 'rotation_schedule',
+    label: '48-Course Weekly Rotation Integrity',
+    status: rotationCheck.consecutiveRepeats.length > 0 ? 'WARNING' : 'OK',
+    detail:
+      rotationCheck.isValid
+        ? `Strict no-repeat rotation intact: ${rotationCheck.uniqueVenueCount} unique host venues across ${rotationCheck.totalWeeksCovered} week(s) (${rotationCheck.licensedHostCount} licensed, ${rotationCheck.guestHostCount} guest-host).`
+        : `${rotationCheck.uniqueVenueCount} unique host venue(s) across ${rotationCheck.totalWeeksCovered} week(s); ${rotationCheck.consecutiveRepeats.length} back-to-back repeat(s) and ${rotationCheck.duplicateVenueIds.length} duplicate venue(s) detected (${rotationCheck.licensedHostCount} licensed, ${rotationCheck.guestHostCount} guest-host).`,
   });
 
   const openHighSeverityAlerts = oddsAlerts.filter(

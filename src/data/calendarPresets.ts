@@ -5,7 +5,14 @@
  * replaces only unrun upcoming weeks while preserving history and foreign keys.
  */
 
-import { getTrackCatalogEntryById } from './globalTrackCatalog';
+import {
+  buildGlobalRacecourseList,
+  getTrackCatalogEntryById,
+} from './globalTrackCatalog';
+import {
+  buildNonRepeating48WeekBlueprints,
+  validateNoRepeatRotation,
+} from '../engine/rotationSchedulerEngine';
 import { createStarterPostTimeSlots } from '../engine/integrityMediaEngine';
 import { recomputePrepStandings } from '../engine/prepRetainerEngine';
 import type { TravelRegion } from '../types/expansion';
@@ -187,36 +194,10 @@ const UK_IRELAND_FLAT_JUMPS_FIXTURES: PresetFixtureBlueprint[] = [
   { week: 48, slug: 'uk_ascot_novice_maiden', name: 'Winter Heath Maiden', grade: 'MAIDEN', discipline: 'FLAT_TURF', racecourseId: 'crs_ascot_heath', distanceFurlongs: 8, purse: 110_000 },
 ];
 
-const GLOBAL_FIVE_DISCIPLINE_FIXTURES: PresetFixtureBlueprint[] = [
-  { week: 1, slug: 'gl_meydan_turf_open', name: 'Meydan Carnival Turf Opener', grade: 'G3', discipline: 'FLAT_TURF', racecourseId: 'crs_meydan_turf', distanceFurlongs: 9, purse: 400_000 },
-  { week: 3, slug: 'gl_meydan_dirt_round', name: 'Arabian Dirt Mile Trial', grade: 'G2', discipline: 'FLAT_DIRT', racecourseId: 'crs_meydan_dirt', distanceFurlongs: 8, purse: 650_000 },
-  { week: 5, slug: 'gl_vincennes_winter', name: 'Vincennes Winter Grand Trot', grade: 'G1', discipline: 'HARNESS', racecourseId: 'crs_vincennes_oval', distanceFurlongs: 13.5, purse: 1_200_000 },
-  { week: 7, slug: 'gl_los_al_350', name: 'Pacific 350 Yard Dash', grade: 'G2', discipline: 'QUARTER_HORSE', racecourseId: 'crs_los_alamitos_sprint', distanceFurlongs: 1.75, purse: 350_000 },
-  { week: 9, slug: 'gl_chelt_gold', name: 'Cheltenham Cotswold Gold Cup', grade: 'G1', discipline: 'STEEPLECHASE', racecourseId: 'crs_cheltenham_bowl', distanceFurlongs: 26, purse: 1_500_000 },
-  { week: 11, slug: 'gl_meydan_world_cup', name: 'Dubai World Dirt Classic', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_meydan_dirt', distanceFurlongs: 10, purse: 5_500_000 },
-  { week: 12, slug: 'gl_aintree_nat', name: 'Aintree Grand National', grade: 'G1', discipline: 'STEEPLECHASE', racecourseId: 'crs_aintree_vale', distanceFurlongs: 34, purse: 2_200_000 },
-  { week: 14, slug: 'gl_menangle_miracle', name: 'Menangle Miracle Mile Pace', grade: 'G1', discipline: 'HARNESS', racecourseId: 'crs_menangle_park', distanceFurlongs: 8, purse: 1_000_000 },
-  { week: 16, slug: 'gl_tc_turf_1', name: 'Spring Turf Classic Mile', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_ascot_heath', distanceFurlongs: 8, purse: 1_800_000, isTripleCrownLeg: true },
-  { week: 18, slug: 'gl_tc_dirt_1', name: 'Louisville Classic Derby', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_churchill_oval', distanceFurlongs: 10, purse: 5_000_000, isTripleCrownLeg: true },
-  { week: 19, slug: 'gl_solvalla_elit', name: 'Solvalla Elitloppet Heat', grade: 'G1', discipline: 'HARNESS', racecourseId: 'crs_solvalla_oval', distanceFurlongs: 8, purse: 1_300_000 },
-  { week: 20, slug: 'gl_tc_dirt_2', name: 'Elmont Heritage Stakes', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_belmont_sweeps', distanceFurlongs: 9.5, purse: 2_000_000, isTripleCrownLeg: true },
-  { week: 22, slug: 'gl_tc_turf_2', name: 'Tokyo Yushun Turf Derby', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_tokyo_turf', distanceFurlongs: 12, purse: 3_500_000, isTripleCrownLeg: true },
-  { week: 23, slug: 'gl_tc_dirt_3', name: 'Belmont Marathon Crown', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_belmont_sweeps', distanceFurlongs: 12, purse: 2_500_000, isTripleCrownLeg: true },
-  { week: 25, slug: 'gl_punchestown_chase', name: 'Punchestown Summer Chase', grade: 'G2', discipline: 'STEEPLECHASE', racecourseId: 'crs_punchestown_chase', distanceFurlongs: 24, purse: 600_000 },
-  { week: 27, slug: 'gl_meadowlands_pace', name: 'Meadowlands Pace Mile', grade: 'G1', discipline: 'HARNESS', racecourseId: 'crs_meadowlands_mile', distanceFurlongs: 8, purse: 1_100_000 },
-  { week: 29, slug: 'gl_saratoga_travers', name: 'Saratoga Midsummer Cup', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_saratoga_dirt', distanceFurlongs: 10, purse: 1_750_000 },
-  { week: 31, slug: 'gl_ruidoso_440', name: 'Ruidoso All-American 440', grade: 'G1', discipline: 'QUARTER_HORSE', racecourseId: 'crs_ruidoso_chute', distanceFurlongs: 2.0, purse: 3_000_000 },
-  { week: 33, slug: 'gl_tc_turf_3', name: 'Ascot Stayers Crown 2M', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_ascot_heath', distanceFurlongs: 16, purse: 2_200_000, isTripleCrownLeg: true },
-  { week: 35, slug: 'gl_ohi_twilight_g2', name: 'Ohi Night Dirt Cup', grade: 'G2', discipline: 'FLAT_DIRT', racecourseId: 'crs_ohi_keiba', distanceFurlongs: 10, purse: 850_000 },
-  { week: 37, slug: 'gl_longchamp_arc', name: 'ParisLongchamp Autumn Prix', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_longchamp_terrace', distanceFurlongs: 12, purse: 5_000_000 },
-  { week: 39, slug: 'gl_auteuil_grand', name: 'Auteuil Autumn Grand Chase', grade: 'G2', discipline: 'STEEPLECHASE', racecourseId: 'crs_auteuil_park', distanceFurlongs: 26, purse: 750_000 },
-  { week: 41, slug: 'gl_remington_440', name: 'Remington Champion 440', grade: 'G2', discipline: 'QUARTER_HORSE', racecourseId: 'crs_remington_park', distanceFurlongs: 2.2, purse: 650_000 },
-  { week: 43, slug: 'gl_flemington_cup', name: 'Flemington Southern Cup 2M', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_flemington_turf', distanceFurlongs: 16, purse: 4_800_000 },
-  { week: 44, slug: 'gl_hipodromo_350', name: 'Americas Sprint Championship', grade: 'G3', discipline: 'QUARTER_HORSE', racecourseId: 'crs_hipodromo_americas', distanceFurlongs: 1.5, purse: 280_000 },
-  { week: 45, slug: 'gl_japan_cup', name: 'Tokyo International Turf Cup', grade: 'G1', discipline: 'FLAT_TURF', racecourseId: 'crs_tokyo_turf', distanceFurlongs: 12, purse: 6_200_000 },
-  { week: 46, slug: 'gl_world_cup_classic', name: 'World Cup Dirt Championship', grade: 'G1', discipline: 'FLAT_DIRT', racecourseId: 'crs_churchill_oval', distanceFurlongs: 10, purse: 6_000_000 },
-  { week: 48, slug: 'gl_finale_maiden', name: 'Global Juvenile Maiden', grade: 'MAIDEN', discipline: 'FLAT_TURF', racecourseId: 'crs_meydan_turf', distanceFurlongs: 8, purse: 160_000 },
-];
+const GLOBAL_FIVE_DISCIPLINE_FIXTURES: PresetFixtureBlueprint[] =
+  buildNonRepeating48WeekBlueprints(buildGlobalRacecourseList(1), 2026048);
+
+export { validateNoRepeatRotation };
 
 export const CALENDAR_PRESET_TEMPLATES: readonly CalendarPresetTemplate[] = [
   buildPresetMeta(
@@ -243,8 +224,8 @@ export const CALENDAR_PRESET_TEMPLATES: readonly CalendarPresetTemplate[] = [
   buildPresetMeta(
     'GLOBAL_FIVE_DISCIPLINE_CIRCUIT',
     'Global Five-Discipline Circuit',
-    'Balanced world tour rotating all 5 disciplines across North America, Europe, Japan, Australia, and Middle East.',
-    'Global Tour',
+    'Strict no-repeat 48-week world tour visiting 48 distinct venues across all 5 disciplines and 5 TravelRegions.',
+    '48-Track Tour',
     GLOBAL_FIVE_DISCIPLINE_FIXTURES
   ),
 ];

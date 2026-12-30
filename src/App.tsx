@@ -8,6 +8,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './index.css';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -19,6 +20,7 @@ import {
   Compass,
   Crown,
   Download,
+  FastForward,
   Flag,
   FlaskConical,
   Gavel,
@@ -46,8 +48,9 @@ import {
   useCommissioner,
   type SaveSlotId,
 } from './context/CommissionerContext';
-import { formatUsdCompact } from './engine/economyEngine';
+import { formatUsd, formatUsdCompact } from './engine/economyEngine';
 import { getScenarioById, isValidScenarioId } from './engine/scenarioEngine';
+import { findNextCrownRace } from './engine/seasonSimEngine';
 import type { ScenarioId } from './types/scenarios';
 import {
   isSoundMuted,
@@ -76,9 +79,10 @@ import { OperationsView } from './components/OperationsView';
 import { PrepAndAgentsView } from './components/PrepAndAgentsView';
 import { RaceDayView } from './components/RaceDayView';
 import { ReciprocityAndExoticsView } from './components/ReciprocityAndExoticsView';
-import { RegistryView } from './components/RegistryView';
+import { RegistryView, type RegistryTab } from './components/RegistryView';
 import { RulebookReportView } from './components/RulebookReportView';
 import { SetupWizard, type CharterSetupConfig } from './components/SetupWizard';
+import { SimulateSeasonModal } from './components/SimulateSeasonModal';
 import { SummitAndPressView } from './components/SummitAndPressView';
 import { WorldCupAndNamingView } from './components/WorldCupAndNamingView';
 
@@ -340,9 +344,15 @@ const AppShell: React.FC = () => {
   const {
     seasonYear,
     currentWeek,
+    schedule,
+    racecourses,
     activeSlot,
     storageError,
     clearStorageError,
+    simulateFullSeason,
+    simulateNextCrownRace,
+    lastCrownJumpDigest,
+    dismissCrownJumpDigest,
     saveToSlot,
     loadFromSlot,
     deleteSlot,
@@ -357,6 +367,9 @@ const AppShell: React.FC = () => {
   const [showWizard, setShowWizard] = useState<boolean>(false);
   const [route, setRoute] = useState<AppRoute>('DASHBOARD');
   const [focusedRaceId, setFocusedRaceId] = useState<string | null>(null);
+  const [registryInitialTab, setRegistryInitialTab] = useState<RegistryTab | undefined>(undefined);
+  const [licenseModalSignal, setLicenseModalSignal] = useState<number>(0);
+  const [shellSimModalOpen, setShellSimModalOpen] = useState<boolean>(false);
   const [vaultOpen, setVaultOpen] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -364,6 +377,11 @@ const AppShell: React.FC = () => {
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [toast, setToast] = useState<string | null>(null);
   const [, setVaultVersion] = useState<number>(0);
+
+  const nextCrownTarget = useMemo(
+    () => findNextCrownRace(schedule, currentWeek, racecourses),
+    [schedule, currentWeek, racecourses]
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const navGroupsRef = useRef<HTMLDivElement | null>(null);
@@ -472,6 +490,28 @@ const AppShell: React.FC = () => {
     setOpenGroupId(null);
     setDrawerOpen(false);
   }, []);
+
+  const handleOpenLicenseTrack = useCallback(() => {
+    unlockAudio();
+    playUiTap();
+    setRegistryInitialTab('RACECOURSES');
+    setLicenseModalSignal((n) => n + 1);
+    setRoute('REGISTRY');
+    setOpenGroupId(null);
+    setDrawerOpen(false);
+  }, []);
+
+  const handleHeaderCrownJump = useCallback(() => {
+    unlockAudio();
+    const res = simulateNextCrownRace('STOP_ON_CRITICAL_BLOCKER');
+    if (res.noUpcomingCrownFound) {
+      showToast('No remaining Crown or G1 race this season.');
+    } else if (res.stoppedEarly) {
+      showToast(`Paused at Week ${res.stoppedAtWeek} for steward ruling.`);
+    } else if (res.targetRace) {
+      showToast(`Arrived at ${res.targetRace.name} (W${res.targetRace.week}).`);
+    }
+  }, [simulateNextCrownRace, showToast]);
 
   const handlePaletteNavigate = useCallback(
     (routeId: string) => {
@@ -791,7 +831,185 @@ const AppShell: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Persistent Week-1 Quick-Action Strip */}
+        <div className="bg-[#091b13] border-b border-[#c59b27]/40 px-3 sm:px-6 py-1.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <span className="hidden sm:inline font-mono text-[10px] uppercase tracking-widest text-[#ddb74b]/90">
+              Quick Actions · Week {currentWeek} / 48 · {racecourses.length} Courses
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleNavigate('CALENDAR')}
+                className="inline-flex items-center gap-1 rounded-md border border-[#f8f5ee]/25 bg-[#0f291e] px-2.5 py-1 font-mono text-[10px] font-bold text-[#f8f5ee] hover:border-[#c59b27] transition-colors"
+              >
+                <Calendar className="h-3 w-3 text-[#ddb74b]" />
+                Edit Calendar
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenLicenseTrack}
+                className="inline-flex items-center gap-1 rounded-md border border-[#f8f5ee]/25 bg-[#0f291e] px-2.5 py-1 font-mono text-[10px] font-bold text-[#f8f5ee] hover:border-[#c59b27] transition-colors"
+              >
+                <Globe className="h-3 w-3 text-[#ddb74b]" />
+                License New Track
+              </button>
+              <button
+                type="button"
+                onClick={handleHeaderCrownJump}
+                disabled={!nextCrownTarget}
+                title={
+                  nextCrownTarget
+                    ? `Jump to ${nextCrownTarget.name} (Week ${nextCrownTarget.week})`
+                    : 'No remaining Crown or G1 races'
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-[10px] font-bold transition-colors ${
+                  nextCrownTarget
+                    ? 'border-[#c59b27]/70 bg-[#1a4331] text-[#ddb74b] hover:bg-[#c59b27] hover:text-[#0f291e]'
+                    : 'cursor-not-allowed border-[#f8f5ee]/10 bg-[#0f291e]/50 text-[#f8f5ee]/35'
+                }`}
+              >
+                <Crown className="h-3 w-3" />
+                Sim to Next Crown Race
+              </button>
+              <button
+                type="button"
+                onClick={() => setShellSimModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md bg-[#c59b27] px-2.5 py-1 font-mono text-[10px] font-bold text-[#0f291e] hover:bg-[#ddb74b] transition-colors"
+              >
+                <FastForward className="h-3 w-3" />
+                Sim Entire Season
+              </button>
+            </div>
+          </div>
+        </div>
       </header>
+
+      {/* Global Crown Jump Digest Banner */}
+      {lastCrownJumpDigest && (
+        <div
+          role="region"
+          aria-label="Crown Jump Digest"
+          className={`border-b-2 px-4 py-3 shadow-md ${
+            lastCrownJumpDigest.stoppedEarly
+              ? 'border-[#c59b27] bg-[#5f1621] text-[#f8f5ee]'
+              : 'border-[#c59b27] bg-[#1b2328] text-[#f8f5ee]'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1 rounded bg-[#c59b27] px-2 py-0.5 font-bold text-[#0f291e]">
+                  <Crown className="h-3 w-3" />
+                  {lastCrownJumpDigest.noUpcomingCrownFound
+                    ? 'Season Crown Complete'
+                    : lastCrownJumpDigest.stoppedEarly
+                      ? `Paused at W${lastCrownJumpDigest.stoppedAtWeek}`
+                      : `Arrived at W${lastCrownJumpDigest.targetRace?.week ?? currentWeek}`}
+                </span>
+                <span className="text-[#ddb74b] font-bold">
+                  {lastCrownJumpDigest.noUpcomingCrownFound
+                    ? 'No upcoming Triple Crown or G1 races left after current week.'
+                    : lastCrownJumpDigest.stoppedEarly
+                      ? lastCrownJumpDigest.blockerReason ?? 'Critical steward blocker requires ruling.'
+                      : lastCrownJumpDigest.targetRace
+                        ? `${lastCrownJumpDigest.targetRace.name} · ${lastCrownJumpDigest.targetRace.racecourseName}${lastCrownJumpDigest.targetRace.isFallbackG1 ? ' (G1 Fallback)' : ' (Triple Crown)'}`
+                        : 'Jump complete'}
+                </span>
+              </div>
+              {!lastCrownJumpDigest.noUpcomingCrownFound && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-[#e6ebf0]">
+                  <span>+{lastCrownJumpDigest.weeksAdvanced} wk</span>
+                  <span>·</span>
+                  <span>{lastCrownJumpDigest.racesRun} race(s)</span>
+                  <span>·</span>
+                  <span
+                    className={
+                      lastCrownJumpDigest.netTreasuryDeltaUsd >= 0
+                        ? 'text-[#7ad9a8]'
+                        : 'text-[#f0a3ad]'
+                    }
+                  >
+                    Treasury {lastCrownJumpDigest.netTreasuryDeltaUsd >= 0 ? '+' : ''}
+                    {formatUsd(lastCrownJumpDigest.netTreasuryDeltaUsd)}
+                  </span>
+                  {lastCrownJumpDigest.maintenanceCompletedCount > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>{lastCrownJumpDigest.maintenanceCompletedCount} maint done</span>
+                    </>
+                  )}
+                  {lastCrownJumpDigest.tracksVisited.length > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="truncate max-w-md">
+                        Visited: {lastCrownJumpDigest.tracksVisited.slice(0, 5).join(', ')}
+                        {lastCrownJumpDigest.tracksVisited.length > 5
+                          ? ` +${lastCrownJumpDigest.tracksVisited.length - 5} more`
+                          : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+              {lastCrownJumpDigest.winners.length > 0 && (
+                <p className="font-mono text-[10px] text-[#c9d4dc] truncate">
+                  Recent Winners:{' '}
+                  {lastCrownJumpDigest.winners
+                    .slice(-3)
+                    .map((w) => `W${w.week} ${w.raceName}: ${w.winnerHorseName}`)
+                    .join(' · ')}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {lastCrownJumpDigest.stoppedEarly && lastCrownJumpDigest.blockerItem && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetRoute = lastCrownJumpDigest.blockerItem?.targetViewTab;
+                    if (targetRoute && VALID_ROUTES.has(targetRoute as AppRoute)) {
+                      handleNavigate(
+                        targetRoute as AppRoute,
+                        targetRoute === 'RACE_DAY'
+                          ? lastCrownJumpDigest.blockerItem?.targetEntityId ?? undefined
+                          : undefined
+                      );
+                    } else {
+                      handleNavigate('DASHBOARD');
+                    }
+                  }}
+                  className="rounded-lg bg-[#c59b27] px-3 py-1.5 font-mono text-[10px] font-bold text-[#0f291e] hover:bg-[#ddb74b]"
+                >
+                  Resolve Blocker
+                </button>
+              )}
+              {!lastCrownJumpDigest.stoppedEarly && lastCrownJumpDigest.targetRace && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const raceId = lastCrownJumpDigest.targetRace?.raceId;
+                    dismissCrownJumpDigest();
+                    handleNavigate('RACE_DAY', raceId);
+                  }}
+                  className="rounded-lg bg-[#c59b27] px-3 py-1.5 font-mono text-[10px] font-bold text-[#0f291e] hover:bg-[#ddb74b]"
+                >
+                  Inspect Crown Card
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={dismissCrownJumpDigest}
+                aria-label="Dismiss Crown Jump Digest"
+                className="rounded-lg border border-[#f8f5ee]/25 p-1.5 hover:bg-white/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Explicit Storage / Serialization Error Banner */}
       {storageError && (
@@ -850,6 +1068,8 @@ const AppShell: React.FC = () => {
             }}
             onOpenInquiries={() => handleNavigate('RACE_DAY')}
             onOpenCourses={() => handleNavigate('REGISTRY')}
+            onOpenCalendar={() => handleNavigate('CALENDAR')}
+            onOpenLicenseTrack={handleOpenLicenseTrack}
             onChangeScenario={() => setShowWizard(true)}
           />
         )}
@@ -876,7 +1096,12 @@ const AppShell: React.FC = () => {
         {route === 'CALENDAR' && (
           <CalendarView onSelectRace={(raceId) => handleNavigate('RACE_DAY', raceId)} />
         )}
-        {route === 'REGISTRY' && <RegistryView />}
+        {route === 'REGISTRY' && (
+          <RegistryView
+            initialTab={registryInitialTab}
+            openLicenseModalSignal={licenseModalSignal}
+          />
+        )}
         {route === 'ARCHIVE' && <LegacyArchive />}
         {route === 'WORLD_CUP_NAMING' && <WorldCupAndNamingView />}
         {route === 'SUMMIT_PRESS' && <SummitAndPressView />}
@@ -1195,6 +1420,23 @@ const AppShell: React.FC = () => {
 
       {/* Global Active Crisis Modal */}
       <CrisisModal />
+
+      {/* Shell-Level Simulate Entire Season Modal */}
+      <SimulateSeasonModal
+        open={shellSimModalOpen}
+        seasonYear={seasonYear}
+        currentWeek={currentWeek}
+        onClose={() => setShellSimModalOpen(false)}
+        onRunSimulation={simulateFullSeason}
+        onJumpToView={(targetTab, entityId) => {
+          if (VALID_ROUTES.has(targetTab as AppRoute)) {
+            handleNavigate(
+              targetTab as AppRoute,
+              targetTab === 'RACE_DAY' ? entityId ?? undefined : undefined
+            );
+          }
+        }}
+      />
 
       {/* Transient Status Toast */}
       {toast && (

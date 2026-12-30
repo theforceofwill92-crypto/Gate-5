@@ -14,6 +14,7 @@ import {
   Calendar,
   CheckCircle2,
   CloudRain,
+  Crown,
   Droplets,
   FastForward,
   Flag,
@@ -24,6 +25,7 @@ import {
   Pencil,
   Plus,
   Shovel,
+  Shuffle,
   Trash2,
   Trophy,
   Wrench,
@@ -47,6 +49,7 @@ import type {
   RaceGrade,
   ScheduledRace,
 } from '../types/racing';
+import { LicenseOrAddTrackModal } from './LicenseOrAddTrackModal';
 import { SimulateSeasonModal } from './SimulateSeasonModal';
 
 export interface CalendarViewProps {
@@ -138,6 +141,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     addCustomFixture,
     removeScheduledFixture,
     applySeasonalCalendarPreset,
+    shuffleSeasonRotation,
+    guestHostFeeSplitRate,
+    simulateNextCrownRace,
     simulateFullSeason,
     pushNewsItem,
   } = useCommissioner();
@@ -157,6 +163,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [selectedPresetPreview, setSelectedPresetPreview] =
     useState<CalendarPresetId>(activeCalendarPresetId);
   const [simModalOpen, setSimModalOpen] = useState(false);
+  const [licenseModalTarget, setLicenseModalTarget] = useState<'HEADER' | 'EDIT' | 'NEW' | null>(null);
 
   // Custom fixture builder state
   const [newName, setNewName] = useState('Commissioner Invitational Cup');
@@ -314,27 +321,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const editTargetRace = editDraft
     ? schedule.find((r) => r.id === editDraft.raceId) ?? null
     : null;
+  const splitPct = Math.round(guestHostFeeSplitRate * 100);
   const editCompatibleCourses = editTargetRace
-    ? racecourses.filter(
-        (c) =>
-          c.discipline === editTargetRace.discipline &&
-          (c.isLicensed || c.id === editTargetRace.racecourseId)
-      )
+    ? racecourses.filter((c) => c.discipline === editTargetRace.discipline)
     : [];
-  const editUnlicensedCount = editTargetRace
-    ? racecourses.filter((c) => c.discipline === editTargetRace.discipline && !c.isLicensed).length
-    : 0;
+  const editUnlicensedCount = editCompatibleCourses.filter((c) => !c.isLicensed).length;
   const editSelectedCourse = editDraft ? courseById.get(editDraft.racecourseId) : undefined;
   const editDistancePresets = editSelectedCourse
     ? getTrackDistancePresets(editSelectedCourse)
     : [];
 
-  const newCompatibleCourses = racecourses.filter(
-    (c) => c.discipline === newDiscipline && c.isLicensed
-  );
-  const newUnlicensedCount = racecourses.filter(
-    (c) => c.discipline === newDiscipline && !c.isLicensed
-  ).length;
+  const newCompatibleCourses = racecourses.filter((c) => c.discipline === newDiscipline);
+  const newUnlicensedCount = newCompatibleCourses.filter((c) => !c.isLicensed).length;
   const newSelectedCourse = courseById.get(newCourseId);
   const newDistancePresets = newSelectedCourse
     ? getTrackDistancePresets(newSelectedCourse)
@@ -514,15 +512,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   {editCompatibleCourses.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} ({REGION_SHORT[c.homeRegion]} · {c.surface}
-                      {c.isLicensed ? '' : ' · Unlicensed'})
+                      {c.isLicensed ? ' · Licensed' : ` · Guest ${splitPct}%`})
                     </option>
                   ))}
                 </select>
-                {editUnlicensedCount > 0 && (
-                  <p className="mt-1 font-mono text-[9.5px] text-[#8c6b14]">
-                    {editUnlicensedCount} more {editTargetRace?.discipline.replace('_', ' ')} venue(s) available to license in Registry → Courses.
-                  </p>
-                )}
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[9.5px] text-[#8c6b14]">
+                    {editUnlicensedCount > 0
+                      ? `${editUnlicensedCount} guest venue(s) eligible (${splitPct}% split).`
+                      : 'All compatible venues licensed.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLicenseModalTarget('EDIT')}
+                    className="inline-flex items-center gap-1 rounded border border-[#c59b27] bg-[#0f291e] px-2 py-0.5 font-mono text-[9.5px] font-bold text-[#ddb74b] hover:bg-[#1a4331] transition"
+                  >
+                    <Plus className="h-3 w-3" />
+                    License / Add Track
+                  </button>
+                </div>
               </label>
 
               <div className="sm:col-span-2">
@@ -717,6 +725,27 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </span>
             <button
               type="button"
+              onClick={() => {
+                const res = shuffleSeasonRotation();
+                flash(
+                  `Shuffled ${res.reassignedCount} upcoming week(s) across ${res.rotationReport.uniqueVenueCount} unique venues (${res.rotationReport.guestHostCount} guest-host).`
+                );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#c59b27]/70 bg-[#091b13] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#ddb74b] hover:bg-[#1a4331] transition"
+            >
+              <Shuffle className="h-3.5 w-3.5" />
+              Shuffle Rotation
+            </button>
+            <button
+              type="button"
+              onClick={() => setLicenseModalTarget('HEADER')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#f8f5ee]/40 bg-[#091b13] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#f8f5ee] hover:border-[#c59b27] transition"
+            >
+              <Globe className="h-3.5 w-3.5 text-[#ddb74b]" />
+              License Track
+            </button>
+            <button
+              type="button"
               onClick={() => setShowPresetDrawer((v) => !v)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#c59b27] bg-[#1a4331] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#ddb74b] hover:bg-[#c59b27] hover:text-[#0f291e] transition"
             >
@@ -730,6 +759,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             >
               <Plus className="h-3.5 w-3.5 text-[#ddb74b]" />
               Add Fixture
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const res = simulateNextCrownRace('STOP_ON_CRITICAL_BLOCKER');
+                if (res.noUpcomingCrownFound) {
+                  flash('No remaining Triple Crown or G1 race after current week.');
+                } else if (res.stoppedEarly) {
+                  flash(`Crown fast-sim paused at Week ${res.stoppedAtWeek}: ${res.blockerReason ?? 'Steward blocker.'}`, 'err');
+                } else {
+                  flash(`Jumped ${res.weeksAdvanced} week(s) to ${res.targetRace?.name ?? 'next Crown card'}.`);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#c59b27] bg-[#1a4331] px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[#f8f5ee] hover:bg-[#245940] transition"
+            >
+              <Crown className="h-3.5 w-3.5 text-[#ddb74b]" />
+              Next Crown
             </button>
             <button
               type="button"
@@ -971,15 +1017,26 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 >
                   {newCompatibleCourses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({REGION_SHORT[c.homeRegion]} · {c.surface})
+                      {c.name} ({REGION_SHORT[c.homeRegion]} · {c.surface}
+                      {c.isLicensed ? ' · Licensed' : ` · Guest ${splitPct}%`})
                     </option>
                   ))}
                 </select>
-                {newUnlicensedCount > 0 && (
-                  <p className="mt-1 font-mono text-[9.5px] text-[#8c6b14]">
-                    {newUnlicensedCount} additional {newDiscipline.replace('_', ' ')} venue(s) locked — license in Registry → Courses.
-                  </p>
-                )}
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[9.5px] text-[#8c6b14]">
+                    {newUnlicensedCount > 0
+                      ? `${newUnlicensedCount} guest venue(s) available (${splitPct}% split).`
+                      : 'All compatible venues licensed.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLicenseModalTarget('NEW')}
+                    className="inline-flex items-center gap-1 rounded border border-[#c59b27] bg-[#0f291e] px-2 py-0.5 font-mono text-[9.5px] font-bold text-[#ddb74b] hover:bg-[#1a4331] transition"
+                  >
+                    <Plus className="h-3 w-3" />
+                    License / Add Track
+                  </button>
+                </div>
               </label>
 
               <label className="block">
@@ -1344,6 +1401,37 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         onRunSimulation={simulateFullSeason}
         onJumpToView={onNavigateToInboxTarget}
       />
+
+      {licenseModalTarget !== null && (
+        <LicenseOrAddTrackModal
+          open
+          defaultDiscipline={
+            licenseModalTarget === 'EDIT' && editTargetRace
+              ? editTargetRace.discipline
+              : licenseModalTarget === 'NEW'
+                ? newDiscipline
+                : 'ALL'
+          }
+          onClose={() => setLicenseModalTarget(null)}
+          onCourseReady={(course, action) => {
+            const presets = getTrackDistancePresets(course);
+            if (licenseModalTarget === 'EDIT' && editDraft && (!editTargetRace || course.discipline === editTargetRace.discipline)) {
+              setEditDraft({
+                ...editDraft,
+                racecourseId: course.id,
+                distanceFurlongs: presets[0] ?? editDraft.distanceFurlongs,
+              });
+            } else if (licenseModalTarget === 'NEW') {
+              setNewDiscipline(course.discipline);
+              setNewCourseId(course.id);
+              if (presets[0]) setNewDistance(presets[0]);
+            }
+            flash(
+              `${course.name} ${action === 'LICENSED' ? 'licensed' : 'registered'} and immediately available in fixture pickers.`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

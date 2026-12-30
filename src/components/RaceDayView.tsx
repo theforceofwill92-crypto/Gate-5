@@ -31,8 +31,10 @@ import {
   formatClock,
   formatMarginLabel,
   simulateRace,
+  type RaceSimulationEvent,
   type RaceSimulationOutput,
   type RunnerTickSnapshot,
+  type SimulationEventKind,
 } from '../engine/raceSimulator';
 import {
   playFurlongHoofPulse,
@@ -60,6 +62,41 @@ export interface RaceDayViewProps {
 }
 
 type PlaybackSpeed = 1 | 2;
+
+const TICKER_EXIT_BUFFER_MS = 220;
+
+interface TickerHeadlineItem {
+  key: string;
+  raceId: string;
+  tickIndex: number;
+  eventType: string;
+  badgeLabel: string;
+  headlineText: string;
+  subLabel: string;
+  severity: 'NORMAL' | 'HIGHLIGHT' | 'CRITICAL';
+  isHighlight: boolean;
+}
+
+interface RecentTickerCalloutItem {
+  key: string;
+  tickIndex: number;
+  eventType: SimulationEventKind;
+  furlong: number;
+  severity: RaceSimulationEvent['severity'];
+  description: string;
+  isCurrentTick: boolean;
+  isHighlight: boolean;
+}
+
+const HIGHLIGHT_EVENT_KINDS: ReadonlySet<SimulationEventKind> = new Set([
+  'PHOTO_FINISH',
+  'INTERFERENCE_DRIFT',
+  'FALL_UNSEATED',
+  'INJURY_SCARE',
+  'GAIT_BREAK',
+  'JUMP_STUMBLE',
+  'CLOSING_KICK',
+]);
 
 const SADDLECLOTH_COLORS = [
   '#a62639',
@@ -213,8 +250,13 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
   const [tickIndex, setTickIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
+  const [isInstantRender, setIsInstantRender] = useState<boolean>(false);
   const [flashKind, setFlashKind] = useState<'PHOTO' | 'INQUIRY' | null>(null);
+  const [outgoingHeadline, setOutgoingHeadline] = useState<TickerHeadlineItem | null>(null);
   const committedRaceRef = useRef<string | null>(null);
+  const previousHeadlineRef = useRef<TickerHeadlineItem | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
   // Stewards' Booth modal / panel state
   const [stewardsOpen, setStewardsOpen] = useState<boolean>(false);
@@ -224,18 +266,40 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
   const [customSuspensionWeeks, setCustomSuspensionWeeks] = useState<number>(2);
   const [appliedRulingBanner, setAppliedRulingBanner] = useState<string | null>(null);
 
-  // Reset local replay when switching races.
+  const clearTickerTimers = useCallback(() => {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  }, []);
+
+  // Ensure all buffered exit and alert flash timers are cleared on unmount.
   useEffect(() => {
+    return () => {
+      clearTickerTimers();
+    };
+  }, [clearTickerTimers]);
+
+  // Reset local replay and ticker buffers when switching races.
+  useEffect(() => {
+    clearTickerTimers();
     setSimulation(null);
     setTickIndex(0);
     setIsPlaying(false);
+    setIsInstantRender(false);
     setFlashKind(null);
+    setOutgoingHeadline(null);
+    previousHeadlineRef.current = null;
     setStewardsOpen(false);
     setManualReviewActive(false);
     setAppliedRulingBanner(null);
     setRulingNotes('');
     committedRaceRef.current = null;
-  }, [selectedRace?.id]);
+  }, [selectedRace?.id, clearTickerTimers]);
 
   // Trigger visual + haptic + audio flash briefly on Photo Finish / Inquiry.
   const triggerAlertFlash = useCallback((kind: 'PHOTO' | 'INQUIRY') => {
@@ -246,7 +310,13 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
       playStewardGavel();
     }
     safeVibrate(kind === 'INQUIRY' ? [80, 50, 120] : [60, 40, 60]);
-    window.setTimeout(() => setFlashKind(null), 1600);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashKind(null);
+      flashTimerRef.current = null;
+    }, 1600);
   }, []);
 
   const commitIfNeeded = useCallback(
@@ -292,12 +362,16 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
         laborGuilds,
         shipments,
       });
+      clearTickerTimers();
+      setOutgoingHeadline(null);
+      previousHeadlineRef.current = null;
       setSimulation(output);
       setAppliedRulingBanner(null);
       setManualReviewActive(false);
 
       if (instant) {
         const lastIdx = Math.max(0, output.ticks.length - 1);
+        setIsInstantRender(true);
         setTickIndex(lastIdx);
         setIsPlaying(false);
         commitIfNeeded(output);
@@ -308,6 +382,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
           triggerAlertFlash('PHOTO');
         }
       } else {
+        setIsInstantRender(false);
         playStartingGateClang();
         setTickIndex(0);
         setIsPlaying(true);
@@ -333,6 +408,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
       dopingSamples,
       laborGuilds,
       shipments,
+      clearTickerTimers,
       commitIfNeeded,
       triggerAlertFlash,
     ]
@@ -389,10 +465,12 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
         e.preventDefault();
         const lastIdx = Math.max(0, simulation.ticks.length - 1);
         if (tickIndex >= lastIdx) {
+          setIsInstantRender(false);
           playStartingGateClang();
           setTickIndex(0);
           setIsPlaying(true);
         } else {
+          setIsInstantRender(false);
           setIsPlaying((p) => !p);
         }
       }
@@ -402,9 +480,195 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
   }, [simulation, tickIndex, stewardsOpen]);
 
   const activeTick = simulation?.ticks[Math.min(tickIndex, simulation.ticks.length - 1)] ?? null;
+  const previousTick =
+    simulation && tickIndex > 0 ? simulation.ticks[Math.min(tickIndex - 1, simulation.ticks.length - 1)] ?? null : null;
   const isFinished = Boolean(
     simulation && tickIndex >= Math.max(0, simulation.ticks.length - 1)
   );
+
+  // Derive the active live race ticker headline with a stable key per race, tick, and event type.
+  const currentHeadline = useMemo<TickerHeadlineItem | null>(() => {
+    if (!selectedRace || !simulation || !activeTick) return null;
+    const raceId = selectedRace.id;
+    const safeTickIdx = activeTick.tickIndex;
+    const markerLabel =
+      selectedRace.discipline === 'QUARTER_HORSE'
+        ? `${Math.round(activeTick.furlongMarker * 220)} yd`
+        : `${activeTick.furlongMarker.toFixed(1)}f`;
+    const subLabel = `${markerLabel} · ${formatClock(activeTick.leaderElapsedSeconds)} · ${activeTick.paceHeat} PACE`;
+
+    const leader = activeTick.runners.find((r) => r.rank === 1) ?? activeTick.runners[0] ?? null;
+    const runnerUp = activeTick.runners.find((r) => r.rank === 2) ?? null;
+    const prevLeader = previousTick
+      ? previousTick.runners.find((r) => r.rank === 1) ?? previousTick.runners[0] ?? null
+      : null;
+    const leadChanged = Boolean(leader && prevLeader && leader.horseId !== prevLeader.horseId);
+
+    if (isFinished && simulation.inquiryTriggered) {
+      return {
+        key: `${raceId}-${safeTickIdx}-STEWARDS_INQUIRY`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: 'STEWARDS_INQUIRY',
+        badgeLabel: "STEWARDS' INQUIRY",
+        headlineText: `Inquiry lodged at the wire — ${leader?.horseName ?? 'Leader'} under review (${simulation.winningMarginLabel}).`,
+        subLabel,
+        severity: 'CRITICAL',
+        isHighlight: true,
+      };
+    }
+
+    if (isFinished && simulation.isPhotoFinish) {
+      return {
+        key: `${raceId}-${safeTickIdx}-PHOTO_FINISH`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: 'PHOTO_FINISH',
+        badgeLabel: 'PHOTO FINISH',
+        headlineText: `Camera called! ${leader?.horseName ?? 'Leader'} noses ${runnerUp?.horseName ?? 'challenger'} by ${simulation.winningMarginLabel}.`,
+        subLabel,
+        severity: 'HIGHLIGHT',
+        isHighlight: true,
+      };
+    }
+
+    const criticalEvent = activeTick.events.find((ev) => ev.severity === 'CRITICAL');
+    if (criticalEvent) {
+      return {
+        key: `${raceId}-${safeTickIdx}-${criticalEvent.kind}`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: criticalEvent.kind,
+        badgeLabel: criticalEvent.kind.replace(/_/g, ' '),
+        headlineText: criticalEvent.description,
+        subLabel,
+        severity: 'CRITICAL',
+        isHighlight: true,
+      };
+    }
+
+    const firstEvent = activeTick.events[0];
+    if (firstEvent && (HIGHLIGHT_EVENT_KINDS.has(firstEvent.kind) || !leadChanged)) {
+      const isHighlighted = HIGHLIGHT_EVENT_KINDS.has(firstEvent.kind);
+      return {
+        key: `${raceId}-${safeTickIdx}-${firstEvent.kind}`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: firstEvent.kind,
+        badgeLabel: firstEvent.kind.replace(/_/g, ' '),
+        headlineText: firstEvent.description,
+        subLabel,
+        severity: isHighlighted ? 'HIGHLIGHT' : 'NORMAL',
+        isHighlight: isHighlighted,
+      };
+    }
+
+    if (leadChanged && leader) {
+      return {
+        key: `${raceId}-${safeTickIdx}-LEAD_CHANGE`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: 'LEAD_CHANGE',
+        badgeLabel: 'LEAD CHANGE',
+        headlineText: `${leader.horseName} overtakes ${prevLeader?.horseName ?? 'the pace'} to take command!`,
+        subLabel,
+        severity: 'HIGHLIGHT',
+        isHighlight: true,
+      };
+    }
+
+    if (isFinished && leader) {
+      return {
+        key: `${raceId}-${safeTickIdx}-OFFICIAL_FINISH`,
+        raceId,
+        tickIndex: safeTickIdx,
+        eventType: 'OFFICIAL_FINISH',
+        badgeLabel: 'FINISH',
+        headlineText: `${leader.horseName} hits the wire first by ${simulation.winningMarginLabel}.`,
+        subLabel,
+        severity: 'HIGHLIGHT',
+        isHighlight: true,
+      };
+    }
+
+    return {
+      key: `${raceId}-${safeTickIdx}-FURLONG_CALL`,
+      raceId,
+      tickIndex: safeTickIdx,
+      eventType: 'FURLONG_CALL',
+      badgeLabel: `${markerLabel.toUpperCase()} CALL`,
+      headlineText: leader
+        ? `${leader.horseName} leads${runnerUp ? ` ahead of ${runnerUp.horseName}` : ''} on a ${activeTick.paceHeat.toLowerCase()} pace.`
+        : 'Field breaking cleanly down the course.',
+      subLabel,
+      severity: 'NORMAL',
+      isHighlight: false,
+    };
+  }, [selectedRace, simulation, activeTick, previousTick, isFinished]);
+
+  // Buffer superseded ticker headlines for 220ms so exit transitions complete smoothly.
+  useEffect(() => {
+    if (!currentHeadline) {
+      previousHeadlineRef.current = null;
+      setOutgoingHeadline(null);
+      return;
+    }
+
+    const prev = previousHeadlineRef.current;
+    if (prev && prev.key !== currentHeadline.key) {
+      if (isInstantRender) {
+        if (exitTimerRef.current !== null) {
+          window.clearTimeout(exitTimerRef.current);
+          exitTimerRef.current = null;
+        }
+        setOutgoingHeadline(null);
+      } else {
+        setOutgoingHeadline(prev);
+        if (exitTimerRef.current !== null) {
+          window.clearTimeout(exitTimerRef.current);
+        }
+        exitTimerRef.current = window.setTimeout(() => {
+          setOutgoingHeadline(null);
+          exitTimerRef.current = null;
+        }, TICKER_EXIT_BUFFER_MS);
+      }
+    }
+
+    previousHeadlineRef.current = currentHeadline;
+  }, [currentHeadline, isInstantRender]);
+
+  // Build stable-keyed recent furlong callouts (up to 4 most recent events up to current tick).
+  const recentTickerCallouts = useMemo<RecentTickerCalloutItem[]>(() => {
+    if (!selectedRace || !simulation) return [];
+    const raceId = selectedRace.id;
+    const collected: RecentTickerCalloutItem[] = [];
+    const maxTick = Math.min(tickIndex, simulation.ticks.length - 1);
+
+    for (let t = maxTick; t >= 0 && collected.length < 4; t -= 1) {
+      const tick = simulation.ticks[t];
+      if (!tick || tick.events.length === 0) continue;
+      const seenKinds = new Map<SimulationEventKind, number>();
+      for (const ev of tick.events) {
+        const count = seenKinds.get(ev.kind) ?? 0;
+        seenKinds.set(ev.kind, count + 1);
+        const keySuffix = count === 0 ? ev.kind : `${ev.kind}-${count}`;
+        collected.push({
+          key: `${raceId}-${tick.tickIndex}-${keySuffix}`,
+          tickIndex: tick.tickIndex,
+          eventType: ev.kind,
+          furlong: ev.furlong,
+          severity: ev.severity,
+          description: ev.description,
+          isCurrentTick: t === maxTick,
+          isHighlight:
+            ev.severity === 'CRITICAL' || HIGHLIGHT_EVENT_KINDS.has(ev.kind),
+        });
+        if (collected.length >= 4) break;
+      }
+    }
+
+    return collected;
+  }, [selectedRace, simulation, tickIndex]);
 
   // Find active pending inquiry linked to this race (from context or manual review).
   const activeInquiry = useMemo(() => {
@@ -709,6 +973,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          setIsInstantRender(false);
                           if (isFinished) {
                             setTickIndex(0);
                             setIsPlaying(true);
@@ -739,6 +1004,9 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                           type="button"
                           onClick={() => {
                             const end = Math.max(0, simulation.ticks.length - 1);
+                            clearTickerTimers();
+                            setOutgoingHeadline(null);
+                            setIsInstantRender(true);
                             setTickIndex(end);
                             setIsPlaying(false);
                             commitIfNeeded(simulation);
@@ -793,13 +1061,21 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                       </span>
                     )}
                     {isFinished && simulation?.isPhotoFinish && (
-                      <span className="inline-flex items-center gap-1 rounded bg-[#c59b27] px-2 py-0.5 font-mono text-[10px] font-bold text-[#0f291e]">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded bg-[#c59b27] px-2 py-0.5 font-mono text-[10px] font-bold text-[#0f291e] ${
+                          isInstantRender ? 'race-ticker-static' : 'race-ticker-enter race-ticker-highlight'
+                        }`}
+                      >
                         <Camera className="h-3 w-3" />
                         PHOTO · {simulation.winningMarginLabel.toUpperCase()}
                       </span>
                     )}
                     {isFinished && simulation?.inquiryTriggered && (
-                      <span className="inline-flex items-center gap-1 rounded bg-[#8b2635] px-2 py-0.5 font-mono text-[10px] font-bold text-white animate-pulse">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded bg-[#8b2635] px-2 py-0.5 font-mono text-[10px] font-bold text-white border border-[#c59b27]/80 ${
+                          isInstantRender ? 'race-ticker-static' : 'race-ticker-enter race-ticker-highlight'
+                        }`}
+                      >
                         <AlertTriangle className="h-3 w-3" />
                         STEWARDS&apos; INQUIRY
                       </span>
@@ -863,9 +1139,88 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                 }
               />
 
-              {/* Scrubber & Live Fractional Callouts */}
+              {/* Scrubber, Live Ticker Headline & Recent Furlong Callouts */}
               {simulation && (
-                <div className="mt-4 space-y-3">
+                <div
+                  className={`mt-4 space-y-3 ${
+                    speed === 2 ? 'race-ticker-speed-2x' : 'race-ticker-speed-1x'
+                  }`}
+                >
+                  {/* Animated Live Race Ticker Headline (outgoing exit buffer + keyed enter) */}
+                  {currentHeadline && (
+                    <div
+                      className={`relative overflow-hidden rounded-xl border min-h-[60px] bg-[#0f291e] px-4 py-3 ${
+                        currentHeadline.severity === 'CRITICAL'
+                          ? 'border-[#c59b27]'
+                          : currentHeadline.isHighlight
+                            ? 'border-[#c59b27]/80'
+                            : 'border-[#36454e]'
+                      } ${
+                        !isInstantRender && currentHeadline.isHighlight
+                          ? 'race-ticker-highlight'
+                          : ''
+                      }`}
+                      aria-live="polite"
+                    >
+                      {!isInstantRender &&
+                        outgoingHeadline &&
+                        outgoingHeadline.key !== currentHeadline.key && (
+                          <div
+                            key={`exit-${outgoingHeadline.key}`}
+                            aria-hidden="true"
+                            className="race-ticker-exit absolute inset-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-4 py-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className={`shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider ${
+                                  outgoingHeadline.severity === 'CRITICAL'
+                                    ? 'bg-[#8b2635] text-[#f8f5ee]'
+                                    : outgoingHeadline.isHighlight
+                                      ? 'bg-[#c59b27] text-[#0f291e]'
+                                      : 'bg-[#253036] text-[#ddb74b]'
+                                }`}
+                              >
+                                {outgoingHeadline.badgeLabel}
+                              </span>
+                              <p className="truncate font-mono text-xs sm:text-sm font-medium text-[#f8f5ee]">
+                                {outgoingHeadline.headlineText}
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-mono text-[10px] text-[#c8d0d6]">
+                              {outgoingHeadline.subLabel}
+                            </span>
+                          </div>
+                        )}
+
+                      <div
+                        key={currentHeadline.key}
+                        className={`relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 ${
+                          isInstantRender ? 'race-ticker-static' : 'race-ticker-enter'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider ${
+                              currentHeadline.severity === 'CRITICAL'
+                                ? 'bg-[#8b2635] text-[#f8f5ee]'
+                                : currentHeadline.isHighlight
+                                  ? 'bg-[#c59b27] text-[#0f291e]'
+                                  : 'bg-[#253036] text-[#ddb74b]'
+                            }`}
+                          >
+                            {currentHeadline.badgeLabel}
+                          </span>
+                          <p className="truncate font-mono text-xs sm:text-sm font-semibold text-[#f8f5ee]">
+                            {currentHeadline.headlineText}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-[#ddb74b]">
+                          {currentHeadline.subLabel}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <input
                     type="range"
                     min={0}
@@ -873,6 +1228,7 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                     value={tickIndex}
                     onChange={(e) => {
                       setIsPlaying(false);
+                      setIsInstantRender(true);
                       setTickIndex(Number(e.target.value));
                     }}
                     className="w-full accent-[#c59b27] cursor-pointer"
@@ -893,16 +1249,37 @@ export const RaceDayView: React.FC<RaceDayViewProps> = ({
                     ))}
                   </div>
 
-                  {/* Live Events Callout */}
-                  {activeTick && activeTick.events.length > 0 && (
-                    <div className="rounded-lg border border-[#c59b27]/40 bg-[#253036] px-3.5 py-2.5 space-y-1">
-                      {activeTick.events.map((ev, i) => (
-                        <p key={`${ev.furlong}-${i}`} className="font-mono text-xs text-[#f8f5ee]">
-                          <span className={ev.severity === 'CRITICAL' ? 'text-[#f28b97] font-bold' : 'text-[#ddb74b] font-bold'}>
-                            [{ev.furlong}f {ev.kind}]
+                  {/* Keyed Recent Furlong Callout Feed */}
+                  {recentTickerCallouts.length > 0 && (
+                    <div className="rounded-lg border border-[#c59b27]/40 bg-[#253036] px-3.5 py-2.5 space-y-1.5">
+                      {recentTickerCallouts.map((callout) => (
+                        <div
+                          key={callout.key}
+                          className={`rounded-md border px-2.5 py-1.5 font-mono text-xs text-[#f8f5ee] ${
+                            callout.severity === 'CRITICAL'
+                              ? 'border-[#c59b27]/80 bg-[#0f291e]/90'
+                              : callout.isCurrentTick
+                                ? 'border-[#c59b27]/50 bg-[#0f291e]/70'
+                                : 'border-transparent bg-transparent opacity-80'
+                          } ${
+                            isInstantRender
+                              ? 'race-ticker-static'
+                              : callout.isCurrentTick
+                                ? `race-ticker-enter ${callout.isHighlight ? 'race-ticker-highlight' : ''}`
+                                : ''
+                          }`}
+                        >
+                          <span
+                            className={
+                              callout.severity === 'CRITICAL'
+                                ? 'text-[#f28b97] font-bold'
+                                : 'text-[#ddb74b] font-bold'
+                            }
+                          >
+                            [{callout.furlong}f {callout.eventType}]
                           </span>{' '}
-                          {ev.description}
-                        </p>
+                          {callout.description}
+                        </div>
                       ))}
                     </div>
                   )}

@@ -1,12 +1,16 @@
 /**
- * Turf & Track Commissioner — International Racecourse Catalog
- * 22 authentic global venues spanning all 5 disciplines (4–5 per discipline)
- * and all 5 TravelRegions (NORTH_AMERICA, EUROPE, JAPAN, AUSTRALIA, MIDDLE_EAST)
- * with real-world distance presets in furlongs.
+ * Turf & Track Commissioner — International Racecourse Catalog (48 Venues)
+ * 48 authentic global venues (22 foundational + 26 expanded world tracks) spanning
+ * all 5 disciplines and all 5 TravelRegions (NORTH_AMERICA, EUROPE, JAPAN,
+ * AUSTRALIA, MIDDLE_EAST) with real-world distance presets in furlongs.
  *
  * Preserves all original starter racecourse IDs for full save compatibility.
  */
 
+import {
+  EXPANDED_WORLD_TRACKS,
+  type ExpandedWorldTrackEntry,
+} from './expandedWorldTracks';
 import type { GlobalTrackCatalogEntry } from '../types/aptitudesAndTracks';
 import type { SurfaceTelemetry } from '../types/expansion';
 import type { GoingCondition, Racecourse } from '../types/racing';
@@ -45,7 +49,7 @@ export function computeDefaultAnnualAffiliationFeeUsd(prestige: number): number 
   return 50_000;
 }
 
-export const GLOBAL_TRACK_CATALOG: GlobalTrackCatalogEntry[] = [
+export const CORE_TRACK_CATALOG: GlobalTrackCatalogEntry[] = [
   // ── FLAT_TURF (5 venues) ────────────────────────────────────────────────────
   {
     id: 'crs_ascot_heath',
@@ -431,6 +435,38 @@ export const GLOBAL_TRACK_CATALOG: GlobalTrackCatalogEntry[] = [
   },
 ];
 
+export const GLOBAL_TRACK_CATALOG: GlobalTrackCatalogEntry[] = [
+  ...CORE_TRACK_CATALOG,
+  ...EXPANDED_WORLD_TRACKS,
+];
+
+export const GLOBAL_TRACK_CATALOG_COUNT = GLOBAL_TRACK_CATALOG.length;
+
+function isExpandedWorldTrackEntry(
+  entry: GlobalTrackCatalogEntry
+): entry is ExpandedWorldTrackEntry {
+  return (
+    'licenseFeeUsd' in entry &&
+    typeof (entry as ExpandedWorldTrackEntry).licenseFeeUsd === 'number' &&
+    'annualAffiliationFeeUsd' in entry &&
+    typeof (entry as ExpandedWorldTrackEntry).annualAffiliationFeeUsd === 'number'
+  );
+}
+
+export function getCatalogLicenseFeeUsd(entry: GlobalTrackCatalogEntry): number {
+  if (isExpandedWorldTrackEntry(entry)) {
+    return entry.licenseFeeUsd;
+  }
+  return computeDefaultLicenseFeeUsd(entry.prestige);
+}
+
+export function getCatalogAnnualAffiliationFeeUsd(entry: GlobalTrackCatalogEntry): number {
+  if (isExpandedWorldTrackEntry(entry)) {
+    return entry.annualAffiliationFeeUsd;
+  }
+  return computeDefaultAnnualAffiliationFeeUsd(entry.prestige);
+}
+
 const CATALOG_BY_ID = new Map<string, GlobalTrackCatalogEntry>(
   GLOBAL_TRACK_CATALOG.map((entry) => [entry.id, entry])
 );
@@ -529,8 +565,8 @@ export function buildRacecourseFromCatalogEntry(
       typeof isLicensedOverride === 'boolean'
         ? isLicensedOverride
         : isStarterLicensedCourse(entry.id),
-    licenseFeeUsd: computeDefaultLicenseFeeUsd(entry.prestige),
-    annualAffiliationFeeUsd: computeDefaultAnnualAffiliationFeeUsd(entry.prestige),
+    licenseFeeUsd: getCatalogLicenseFeeUsd(entry),
+    annualAffiliationFeeUsd: getCatalogAnnualAffiliationFeeUsd(entry),
     activeRailOffsetFt: 0,
     distancePresetsFurlongs: [...entry.distancePresetsFurlongs],
     telemetry: buildCatalogTelemetry(entry.id, entry.defaultGoing, lastInspectedWeek),

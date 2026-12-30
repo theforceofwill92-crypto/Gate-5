@@ -687,6 +687,14 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
                       {selectedScenario.objectiveLabels.length} Objectives
                     </span>
                   </div>
+                  <div className="mt-3 pt-3 border-t border-[#36454e] flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="rounded border border-[#c59b27]/50 bg-[#0f291e] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#ddb74b]">
+                      Unlocked From Week 1
+                    </span>
+                    <span className="text-[#c9d4dc]">
+                      Editable 48-Week Calendar · All 48 World Tracks &amp; Custom Licensing · Sim to Next Crown Race · Sim Entire Season
+                    </span>
+                  </div>
                 </div>
               </div>
             )}

@@ -17,6 +17,7 @@ import {
 } from './executiveInboxEngine';
 import { recomputePrepStandings } from './prepRetainerEngine';
 import { simulateRace } from './raceSimulator';
+import { processScheduledMaintenanceForWeek } from './trackMaintenanceEngine';
 import {
   applyWorldCupPointAwards,
   computeWorldCupAwardsForRace,
@@ -46,6 +47,7 @@ import type {
   TrackRecordEntry,
   TripleCrownLedgerEntry,
 } from '../types/renewalsAndRecords';
+import type { TrackMaintenanceEntry } from '../types/trackMaintenanceAndLicensing';
 import type { RegionalCupStanding } from '../types/worldCupAndNaming';
 
 export type SeasonSimMode = 'STOP_ON_CRITICAL_BLOCKER' | 'AUTO_RULE_AND_FINISH';
@@ -116,6 +118,85 @@ export interface SeasonSimResult {
   seasonReportCard: SeasonReportCard | null;
   endOfSeasonReport: EndOfSeasonReport | null;
   updatedPatch: SeasonSimStatePatch;
+}
+
+export interface CrownJumpTarget {
+  raceId: string;
+  name: string;
+  week: number;
+  racecourseId: string;
+  racecourseName: string;
+  grade: ScheduledRace['grade'];
+  discipline: ScheduledRace['discipline'];
+  distanceFurlongs: number;
+  purse: number;
+  isTripleCrownLeg: boolean;
+  isFallbackG1: boolean;
+}
+
+export interface CrownJumpWinnerDigest {
+  raceId: string;
+  raceName: string;
+  week: number;
+  racecourseName: string;
+  winnerHorseName: string;
+  grade: ScheduledRace['grade'];
+}
+
+export interface CrownJumpResult {
+  mode: SeasonSimMode;
+  simulatedSeasonYear: number;
+  targetRace: CrownJumpTarget | null;
+  noUpcomingCrownFound: boolean;
+  stoppedEarly: boolean;
+  stoppedAtWeek: number;
+  weeksAdvanced: number;
+  blockerReason: string | null;
+  blockerItem: GuidedInboxItem | null;
+  autoRulingsAppliedCount: number;
+  racesRun: number;
+  tracksVisited: string[];
+  winners: CrownJumpWinnerDigest[];
+  netTreasuryDeltaUsd: number;
+  totalHandleUsd: number;
+  newTrackRecords: SimNewTrackRecordSummary[];
+  maintenanceCompletedCount: number;
+  updatedPatch: SeasonSimStatePatch & { maintenanceLog: TrackMaintenanceEntry[] };
+}
+
+/**
+ * Finds the next upcoming Triple Crown leg strictly after currentWeek
+ * (falling back to the next G1 championship race if all Triple Crown legs
+ * later in the current year have finished).
+ */
+export function findNextCrownRace(
+  schedule: ScheduledRace[],
+  currentWeek: number,
+  racecourses: Racecourse[]
+): CrownJumpTarget | null {
+  const courseMap = new Map(racecourses.map((c) => [c.id, c]));
+  const futureUnrun = schedule
+    .filter((r) => r.results.length === 0 && r.week > currentWeek)
+    .sort((a, b) => a.week - b.week || b.purse - a.purse);
+
+  const nextTripleCrown = futureUnrun.find((r) => r.isTripleCrownLeg);
+  const chosen = nextTripleCrown ?? futureUnrun.find((r) => r.grade === 'G1') ?? null;
+  if (!chosen) return null;
+
+  const course = courseMap.get(chosen.racecourseId);
+  return {
+    raceId: chosen.id,
+    name: chosen.name,
+    week: chosen.week,
+    racecourseId: chosen.racecourseId,
+    racecourseName: course?.name ?? chosen.racecourseId,
+    grade: chosen.grade,
+    discipline: chosen.discipline,
+    distanceFurlongs: chosen.distanceFurlongs,
+    purse: chosen.purse,
+    isTripleCrownLeg: chosen.isTripleCrownLeg,
+    isFallbackG1: !chosen.isTripleCrownLeg,
+  };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -735,5 +816,420 @@ export function simulateRemainingSeason(
     seasonReportCard: reportCard,
     endOfSeasonReport: endReport,
     updatedPatch,
+  };
+}
+
+/**
+ * Simulates week-by-week from state.currentWeek up to the morning of the next
+ * upcoming Triple Crown leg (or G1 championship fallback) strictly after the
+ * current week, stopping cleanly before that target card runs so the Commissioner
+ * can inspect the field, odds, track telemetry, and watch the race live.
+ */
+export function simulateToNextCrownRace(
+  state: CommissionerState,
+  options: SeasonSimOptions
+): CrownJumpResult {
+  const mode = options.mode;
+  const startTreasury = state.treasury;
+  const simulatedSeasonYear = state.seasonYear;
+  const startWeek = Math.max(1, Math.min(48, state.currentWeek));
+
+  const targetRace = findNextCrownRace(state.schedule, startWeek, state.racecourses);
+
+  let currentWeek = startWeek;
+  let treasury = state.treasury;
+  let publicTrust = state.publicTrust;
+  let horseWelfareRating = state.horseWelfareRating;
+  let horses = state.horses.map((h) => ({ ...h, stats: { ...h.stats } }));
+  let racecourses = state.racecourses.map((c) => ({ ...c, telemetry: { ...c.telemetry } }));
+  let schedule = state.schedule.map((r) => ({ ...r, results: [...r.results] }));
+  let maintenanceLog = [...(state.maintenanceLog ?? [])];
+  let financialHistory = [...state.financialHistory];
+  let lastFinancialReport: WeeklyFinancialReport | null = state.lastFinancialReport;
+  let executiveHistory = [...state.executiveHistory];
+  let worldCupStandings = state.worldCupStandings.map((s) => ({
+    ...s,
+    divisionPoints: { ...s.divisionPoints },
+  }));
+  let trackRecords = [...state.trackRecords];
+  let vetRecords = [...state.vetRecords];
+  let oddsAlerts = [...state.oddsAlerts];
+  let protestCases = [...state.protestCases];
+  let dopingSamples = [...state.dopingSamples];
+  let laborGuilds = [...state.laborGuilds];
+  let weatherFronts = [...state.weatherFronts];
+
+  if (!targetRace) {
+    const prepStandings = recomputePrepStandings(
+      state.prepSeries,
+      schedule,
+      horses,
+      racecourses
+    );
+    return {
+      mode,
+      simulatedSeasonYear,
+      targetRace: null,
+      noUpcomingCrownFound: true,
+      stoppedEarly: false,
+      stoppedAtWeek: currentWeek,
+      weeksAdvanced: 0,
+      blockerReason: null,
+      blockerItem: null,
+      autoRulingsAppliedCount: 0,
+      racesRun: 0,
+      tracksVisited: [],
+      winners: [],
+      netTreasuryDeltaUsd: 0,
+      totalHandleUsd: 0,
+      newTrackRecords: [],
+      maintenanceCompletedCount: 0,
+      updatedPatch: {
+        seasonYear: simulatedSeasonYear,
+        currentWeek,
+        treasury,
+        publicTrust: Math.round(publicTrust),
+        horseWelfareRating: Math.round(horseWelfareRating),
+        horses,
+        racecourses,
+        schedule,
+        maintenanceLog,
+        financialHistory,
+        lastFinancialReport,
+        executiveHistory,
+        prepStandings,
+        worldCupStandings,
+        trackRecords,
+        tripleCrownLedger: state.tripleCrownLedger,
+        seasonReports: state.seasonReports,
+        hallOfFame: state.hallOfFame,
+        auctionLots: state.auctionLots,
+        aftercarePlacements: state.aftercarePlacements,
+        sanctuaries: state.sanctuaries,
+        aftercareEndowment: state.aftercareEndowment,
+        renewalTalks: state.renewalTalks,
+        vetRecords,
+        oddsAlerts,
+        protestCases,
+        dopingSamples,
+        laborGuilds,
+        weatherFronts,
+      },
+    };
+  }
+
+  let racesRun = 0;
+  let totalHandleUsd = 0;
+  let weeksAdvanced = 0;
+  let autoRulingsAppliedCount = 0;
+  let maintenanceCompletedCount = 0;
+  const visitedSet = new Set<string>();
+  const winners: CrownJumpWinnerDigest[] = [];
+  const newTrackRecords: SimNewTrackRecordSummary[] = [];
+
+  let stoppedEarly = false;
+  let blockerReason: string | null = null;
+  let blockerItem: GuidedInboxItem | null = null;
+
+  const stopBeforeWeek = targetRace.week;
+  const maxAllowed = Math.max(1, Math.min(48, options.maxWeeks ?? 48));
+
+  for (let iter = 0; iter < maxAllowed && currentWeek < stopBeforeWeek && currentWeek <= 48; iter++) {
+    // 1. Check active weekly inbox for critical blockers.
+    const inboxSummary = buildGuidedInboxSummary({
+      seasonYear: simulatedSeasonYear,
+      currentWeek,
+      horses,
+      racecourses,
+      schedule,
+      vetRecords,
+      protestCases,
+      dopingSamples,
+      integrityCases: state.integrityCases,
+      oddsAlerts,
+      weatherFronts,
+      laborGuilds,
+      licenseRequests: state.licenseRequests,
+      postTimeSlots: state.postTimeSlots,
+      pressSessions: state.pressSessions,
+      renewalTalks: state.renewalTalks,
+      summitResolutions: state.summitResolutions,
+      deferredInboxIdsByWeek: state.deferredInboxIdsByWeek,
+    });
+
+    const criticalBlockers = inboxSummary.activeItems.filter(isCriticalBlockerItem);
+    if (criticalBlockers.length > 0) {
+      if (mode === 'STOP_ON_CRITICAL_BLOCKER') {
+        stoppedEarly = true;
+        blockerItem = criticalBlockers[0];
+        blockerReason = `${criticalBlockers[0].title}: ${criticalBlockers[0].summary}`;
+        break;
+      }
+      const ruled = applyConservativeAutoRulings({
+        vetRecords,
+        oddsAlerts,
+        protestCases,
+        dopingSamples,
+        laborGuilds,
+        racecourses,
+      });
+      autoRulingsAppliedCount += ruled.appliedCount;
+      vetRecords = ruled.vetRecords;
+      oddsAlerts = ruled.oddsAlerts;
+      protestCases = ruled.protestCases;
+      dopingSamples = ruled.dopingSamples;
+      laborGuilds = ruled.laborGuilds;
+      racecourses = ruled.racecourses;
+    }
+
+    // 2. Process due scheduled track maintenance tasks for the current week.
+    const maintTick = processScheduledMaintenanceForWeek({
+      seasonYear: simulatedSeasonYear,
+      week: currentWeek,
+      racecourses,
+      maintenanceLog,
+    });
+    if (maintTick.executedEntries.length > 0) {
+      racecourses = maintTick.racecourses;
+      maintenanceLog = maintTick.maintenanceLog;
+      treasury = Math.round(treasury - maintTick.totalCostUsd);
+      horseWelfareRating = clamp(horseWelfareRating + maintTick.welfareDelta * 0.4, 15, 100);
+      maintenanceCompletedCount += maintTick.executedEntries.length;
+    }
+
+    // 3. Simulate all unrun races scheduled for this week.
+    const courseMap = new Map(racecourses.map((c) => [c.id, c]));
+    const weekRaces = schedule.filter((r) => r.week === currentWeek);
+    const updatedWeekRaces: ScheduledRace[] = [];
+
+    for (const race of weekRaces) {
+      if (race.results.length > 0 || race.entries.length === 0) {
+        updatedWeekRaces.push(race);
+        continue;
+      }
+      const course = courseMap.get(race.racecourseId) ?? racecourses[0];
+      if (!course) {
+        updatedWeekRaces.push(race);
+        continue;
+      }
+
+      const activeSwitch = state.surfaceSwitches.find(
+        (sw) =>
+          sw.raceId === race.id ||
+          (sw.racecourseId === course.id && sw.week === currentWeek)
+      );
+      const effectiveCourse: Racecourse = activeSwitch
+        ? { ...course, surface: activeSwitch.switchedSurface }
+        : course;
+
+      const simOut = simulateRace({
+        race,
+        racecourse: effectiveCourse,
+        horses,
+        humans: state.humans,
+        seasonYear: simulatedSeasonYear,
+        waiverHorseIds: state.waiverHorseIds,
+        vetRecords,
+        wageringCaps: state.wageringCaps,
+        trackRecords,
+        prepSeries: state.prepSeries,
+        apprentices: state.apprentices,
+        capitalProjects: state.capitalProjects,
+        precedentLog: state.precedentLog,
+        licenseRequests: state.licenseRequests,
+        dopingSamples,
+        laborGuilds,
+        shipments: state.shipments,
+      });
+
+      racesRun += 1;
+      visitedSet.add(effectiveCourse.name);
+
+      const updatedRace: ScheduledRace = {
+        ...race,
+        results: simOut.results,
+        inquiryTriggered: simOut.inquiryTriggered,
+      };
+      updatedWeekRaces.push(updatedRace);
+
+      const idx = schedule.findIndex((sr) => sr.id === race.id);
+      if (idx >= 0) {
+        schedule[idx] = updatedRace;
+      }
+
+      const resultByHorse = new Map(simOut.results.map((res) => [res.horseId, res]));
+      horses = horses.map((h) => {
+        const res = resultByHorse.get(h.id);
+        return res ? updateHorseFromRaceResult(h, res.placedPosition, res.purseEarned) : h;
+      });
+
+      const winnerResult = simOut.results.find((r) => r.placedPosition === 1);
+      const winnerHorse = horses.find((h) => h.id === winnerResult?.horseId);
+      winners.push({
+        raceId: race.id,
+        raceName: race.name,
+        week: currentWeek,
+        racecourseName: effectiveCourse.name,
+        winnerHorseName: winnerHorse?.name ?? 'Champion Runner',
+        grade: race.grade,
+      });
+
+      if (simOut.trackRecordResult?.broken) {
+        const newEntry = simOut.trackRecordResult.newRecord;
+        if (newEntry) {
+          trackRecords = [
+            newEntry,
+            ...trackRecords.filter(
+              (tr) =>
+                !(
+                  tr.racecourseId === newEntry.racecourseId &&
+                  tr.discipline === newEntry.discipline &&
+                  tr.surface === newEntry.surface &&
+                  Math.abs(tr.distanceFurlongs - newEntry.distanceFurlongs) < 0.05
+                )
+            ),
+          ];
+        }
+        newTrackRecords.push({
+          raceId: race.id,
+          raceName: race.name,
+          racecourseId: effectiveCourse.id,
+          racecourseName: effectiveCourse.name,
+          horseName: winnerHorse?.name ?? 'Champion Runner',
+          discipline: race.discipline,
+          distanceFurlongs: race.distanceFurlongs,
+          timeSeconds: simOut.totalTimeSeconds,
+        });
+      }
+
+      const wcAwards =
+        simOut.worldCupAwards.length > 0
+          ? simOut.worldCupAwards
+          : computeWorldCupAwardsForRace({
+              race: updatedRace,
+              racecourse: effectiveCourse,
+              results: simOut.results,
+              horses,
+              shipments: state.shipments,
+            });
+      worldCupStandings = applyWorldCupPointAwards(worldCupStandings, wcAwards);
+    }
+
+    // 4. Weekly economy report.
+    const report = calculateWeeklyFinancialReport({
+      seasonYear: simulatedSeasonYear,
+      week: currentWeek,
+      weekRaces: updatedWeekRaces,
+      racecourses,
+      horses,
+      humans: state.humans,
+      activeDisciplines: state.activeDisciplines,
+      publicTrust,
+      horseWelfareRating,
+      customBaseTakeoutRate: state.takeoutRateOverride,
+      wageringCaps: state.wageringCaps,
+      broadcastPartners: state.broadcastPartners,
+      postTimeSlots: state.postTimeSlots,
+      rulebookPolicies: state.rulebookPolicies,
+      capitalProjects: state.capitalProjects,
+      aftercareEndowment: state.aftercareEndowment,
+      exoticPools: state.exoticPools,
+      venueHospitality: state.venueHospitality,
+      marqueeSponsors: state.marqueeSponsors,
+      weatherFronts,
+      fixedOddsOperators: state.fixedOddsOperators,
+      namingAssets: state.namingAssets,
+    });
+
+    treasury = Math.round(treasury + report.netCashflow);
+    totalHandleUsd += Math.round(report.totalHandle);
+    lastFinancialReport = report;
+    financialHistory = [report, ...financialHistory].slice(0, 96);
+
+    publicTrust = clamp(publicTrust + (weekRaces.length > 0 ? 0.08 : 0), 15, 100);
+    horseWelfareRating = clamp(horseWelfareRating + 0.05, 15, 100);
+
+    const snapshot: WeeklyExecutiveSnapshot = {
+      seasonYear: simulatedSeasonYear,
+      week: currentWeek,
+      label: formatExecutiveWeekLabel(simulatedSeasonYear, currentWeek),
+      treasuryUsd: treasury,
+      pariMutuelHandleUsd: Math.round(report.totalHandle),
+      fixedOddsTurnoverUsd:
+        report.toteBookieSnapshot?.fixedOddsTurnoverUsd ?? Math.round(report.totalHandle * 0.2),
+      publicTrust: Math.round(publicTrust),
+      horseWelfareRating: Math.round(horseWelfareRating),
+      boardConfidence: clamp(
+        Math.round((publicTrust + horseWelfareRating) / 2 + state.boardConfidenceOffset),
+        0,
+        100
+      ),
+    };
+    executiveHistory = appendExecutiveSnapshot(executiveHistory, snapshot);
+
+    const weatherStep = advanceWeatherFrontsOneWeek(weatherFronts, racecourses, currentWeek);
+    weatherFronts = weatherStep.weatherFronts;
+    racecourses = weatherStep.racecourses;
+
+    weeksAdvanced += 1;
+    currentWeek += 1;
+  }
+
+  const prepStandings = recomputePrepStandings(
+    state.prepSeries,
+    schedule,
+    horses,
+    racecourses
+  );
+
+  return {
+    mode,
+    simulatedSeasonYear,
+    targetRace,
+    noUpcomingCrownFound: false,
+    stoppedEarly,
+    stoppedAtWeek: currentWeek,
+    weeksAdvanced,
+    blockerReason,
+    blockerItem,
+    autoRulingsAppliedCount,
+    racesRun,
+    tracksVisited: [...visitedSet],
+    winners,
+    netTreasuryDeltaUsd: treasury - startTreasury,
+    totalHandleUsd,
+    newTrackRecords,
+    maintenanceCompletedCount,
+    updatedPatch: {
+      seasonYear: simulatedSeasonYear,
+      currentWeek,
+      treasury,
+      publicTrust: Math.round(publicTrust),
+      horseWelfareRating: Math.round(horseWelfareRating),
+      horses,
+      racecourses,
+      schedule,
+      maintenanceLog,
+      financialHistory,
+      lastFinancialReport,
+      executiveHistory,
+      prepStandings,
+      worldCupStandings,
+      trackRecords,
+      tripleCrownLedger: state.tripleCrownLedger,
+      seasonReports: state.seasonReports,
+      hallOfFame: state.hallOfFame,
+      auctionLots: state.auctionLots,
+      aftercarePlacements: state.aftercarePlacements,
+      sanctuaries: state.sanctuaries,
+      aftercareEndowment: state.aftercareEndowment,
+      renewalTalks: state.renewalTalks,
+      vetRecords,
+      oddsAlerts,
+      protestCases,
+      dopingSamples,
+      laborGuilds,
+      weatherFronts,
+    },
   };
 }

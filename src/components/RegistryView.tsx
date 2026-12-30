@@ -4,7 +4,7 @@
  * soundness, career earnings, Hall of Fame), Jockeys/Drivers & Trainers, and Racecourses.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   CalendarClock,
@@ -15,6 +15,7 @@ import {
   Lock,
   MapPin,
   Play,
+  Plus,
   Search,
   ShieldCheck,
   Star,
@@ -48,9 +49,14 @@ import {
   type MaintenanceTaskType,
   type RailSettingOffsetFt,
 } from '../types/trackMaintenanceAndLicensing';
+import { LicenseOrAddTrackModal } from './LicenseOrAddTrackModal';
 import { StudBookMatingPlanner } from './StudBookMatingPlanner';
 
-type RegistryTab = 'HORSES' | 'PERSONNEL' | 'RACECOURSES' | 'MATING_PLANNER';
+export type RegistryTab = 'HORSES' | 'PERSONNEL' | 'RACECOURSES' | 'MATING_PLANNER';
+export interface RegistryViewProps {
+  initialTab?: RegistryTab;
+  openLicenseModalSignal?: number;
+}
 type CourseLicenseFilter = 'ALL' | 'LICENSED' | 'UNLICENSED';
 
 const REGION_OPTIONS: readonly { id: 'ALL' | TravelRegion; label: string }[] = [
@@ -263,7 +269,10 @@ const HorseAptitudeGrid: React.FC<{ horse: Horse }> = ({ horse }) => {
   );
 };
 
-export const RegistryView: React.FC = () => {
+export const RegistryView: React.FC<RegistryViewProps> = ({
+  initialTab,
+  openLicenseModalSignal = 0,
+}) => {
   const {
     seasonYear,
     currentWeek,
@@ -280,7 +289,7 @@ export const RegistryView: React.FC = () => {
     licenseCourse,
   } = useCommissioner();
 
-  const [tab, setTab] = useState<RegistryTab>('HORSES');
+  const [tab, setTab] = useState<RegistryTab>(initialTab ?? 'HORSES');
   const [query, setQuery] = useState<string>('');
   const [disciplineFilter, setDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
   const [roleFilter, setRoleFilter] = useState<'ALL' | HumanActor['role']>('ALL');
@@ -292,6 +301,20 @@ export const RegistryView: React.FC = () => {
   const [draftRailOffset, setDraftRailOffset] = useState<RailSettingOffsetFt>(18);
   const [draftNotes, setDraftNotes] = useState<string>('');
   const [courseNotice, setCourseNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [licenseModalOpen, setLicenseModalOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (openLicenseModalSignal > 0) {
+      setTab('RACECOURSES');
+      setLicenseModalOpen(true);
+    }
+  }, [openLicenseModalSignal]);
 
   const flashCourseNotice = (text: string, kind: 'ok' | 'err' = 'ok') => {
     setCourseNotice({ kind, text });
@@ -530,9 +553,19 @@ export const RegistryView: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <span className="font-mono text-[11px] font-bold text-[#0f291e] tabular-nums">
-                Treasury: {formatUsd(treasury)}
-              </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-mono text-[11px] font-bold text-[#0f291e] tabular-nums">
+                  Treasury: {formatUsd(treasury)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLicenseModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f291e] px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#ddb74b] border border-[#c59b27] hover:bg-[#1a4331] transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  License / Add Track
+                </button>
+              </div>
             </div>
 
             {courseNotice && (
@@ -1231,6 +1264,19 @@ export const RegistryView: React.FC = () => {
           </section>
         )}
       </main>
+
+      {licenseModalOpen && (
+        <LicenseOrAddTrackModal
+          open
+          onClose={() => setLicenseModalOpen(false)}
+          onCourseReady={(course, action) => {
+            setExpandedCourseId(course.id);
+            flashCourseNotice(
+              `${course.name} ${action === 'LICENSED' ? 'licensed' : 'added to global venue pool'} and immediately ready for Calendar fixtures.`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

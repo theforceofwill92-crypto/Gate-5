@@ -26,9 +26,18 @@ import {
 } from '../data/calendarPresets';
 import {
   simulateRemainingSeason,
+  simulateToNextCrownRace,
+  type CrownJumpResult,
   type SeasonSimMode,
   type SeasonSimResult,
 } from '../engine/seasonSimEngine';
+import {
+  GUEST_HOST_FEE_SPLIT_RATE,
+  shuffleNonRepeating48WeekRotation,
+  validateNoRepeatRotation,
+  type RotationValidationReport,
+  type ShuffleRotationResult,
+} from '../engine/rotationSchedulerEngine';
 import { inheritHorseAptitudes } from '../engine/pedigreeInheritanceEngine';
 import {
   applyMaintenanceEntryToCourse,
@@ -279,6 +288,7 @@ import type {
   SyndicateActionType,
   SyndicateFaction,
   TrackLabAdjustment,
+  TravelRegion,
   VetInspectionRecord,
   VetRulingType,
 } from '../types/expansion';
@@ -642,7 +652,13 @@ export interface CommissionerContextValue extends CommissionerState {
   }) => { ok: boolean; raceId?: string; error?: string };
   removeScheduledFixture: (raceId: string) => { ok: boolean; error?: string };
   applySeasonalCalendarPreset: (presetId: CalendarPresetId) => ApplyCalendarPresetResult;
+  shuffleSeasonRotation: (seed?: number) => ShuffleRotationResult;
+  guestHostFeeSplitRate: number;
+  rotationReport: RotationValidationReport;
   simulateFullSeason: (mode: SeasonSimMode) => SeasonSimResult;
+  simulateNextCrownRace: (mode?: SeasonSimMode) => CrownJumpResult;
+  lastCrownJumpDigest: CrownJumpResult | null;
+  dismissCrownJumpDigest: () => void;
   registerStudMating: (params: {
     sireId: string;
     damId: string;
@@ -659,6 +675,16 @@ export interface CommissionerContextValue extends CommissionerState {
   }) => { ok: boolean; entry?: TrackMaintenanceEntry; error?: string };
   cancelTrackMaintenance: (entryId: string) => { ok: boolean; error?: string };
   licenseCourse: (racecourseId: string) => { ok: boolean; course?: Racecourse; error?: string };
+  registerCustomRacecourse: (params: {
+    name: string;
+    country: string;
+    homeRegion: TravelRegion;
+    discipline: Discipline;
+    surface: SurfaceType;
+    distancePresetsFurlongs: number[];
+    prestige: 1 | 2 | 3 | 4 | 5;
+    licenseImmediately?: boolean;
+  }) => { ok: boolean; course?: Racecourse; error?: string };
   storageError: string | null;
   clearStorageError: () => void;
   saveToSlot: (slot: SaveSlotId) => SaveWriteResult;
@@ -1296,6 +1322,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     return readSlotFromStorage(preferredSlot) ?? createInitialState(preferredSlot);
   });
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [lastCrownJumpDigest, setLastCrownJumpDigest] = useState<CrownJumpResult | null>(null);
   const latestStateRef = useRef<CommissionerState>(state);
   const suppressedAutoSaveStateRef = useRef<CommissionerState | null>(null);
 
@@ -4814,9 +4841,6 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
             error: `${course.name} does not host ${target.discipline.replace('_', ' ')} fixtures.`,
           };
         }
-        if (!course.isLicensed && patch.racecourseId !== target.racecourseId) {
-          return { ok: false, error: formatUnlicensedCourseError(course) };
-        }
       }
 
       const nextWeek =
@@ -4862,8 +4886,12 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           prev.racecourses,
           prev.broadcastPartners
         );
-        const courseName =
-          prev.racecourses.find((c) => c.id === nextCourseId)?.name ?? nextCourseId;
+        const updatedCourse = prev.racecourses.find((c) => c.id === nextCourseId);
+        const courseName = updatedCourse?.name ?? nextCourseId;
+        const guestNote =
+          updatedCourse && !updatedCourse.isLicensed
+            ? ` Guest venue fee split (${Math.round(GUEST_HOST_FEE_SPLIT_RATE * 100)}%) applies.`
+            : '';
 
         const newsEntry: NewsItem = {
           id: `news_fix_edit_${raceId}_${Date.now()}`,
@@ -4871,7 +4899,7 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           week: prev.currentWeek,
           category: 'ECONOMY',
           headline: `Calendar Amended: ${nextName} (W${nextWeek})`,
-          body: `Updated fixture at ${courseName} (${nextDistance}f, ${formatUsd(nextPurse)}). Broadcast post-time clashes recalculated.`,
+          body: `Updated fixture at ${courseName} (${nextDistance}f, ${formatUsd(nextPurse)}). Broadcast post-time clashes recalculated.${guestNote}`,
           timestamp: nowIso,
         };
 
@@ -4909,9 +4937,6 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       if (!course) {
         return { ok: false, error: 'Select a valid sanctioned racecourse.' };
       }
-      if (!course.isLicensed) {
-        return { ok: false, error: formatUnlicensedCourseError(course) };
-      }
       const safeWeek = Math.max(snap.currentWeek, Math.min(48, Math.round(fixture.week)));
       const newId = `race_custom_y${snap.seasonYear}_w${safeWeek}_${Date.now()}`;
       const newRace: ScheduledRace = {
@@ -4946,13 +4971,16 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
           prev.racecourses,
           prev.broadcastPartners
         );
+        const guestNote = !course.isLicensed
+          ? ` Unlicensed guest venue — ${Math.round(GUEST_HOST_FEE_SPLIT_RATE * 100)}% guest-host fee split applies.`
+          : '';
         const newsEntry: NewsItem = {
           id: `news_fix_add_${newId}`,
           seasonYear: prev.seasonYear,
           week: prev.currentWeek,
           category: 'ECONOMY',
           headline: `New Fixture Added: ${newRace.name} (W${safeWeek})`,
-          body: `Added ${newRace.grade} ${newRace.discipline.replace('_', ' ')} race at ${course.name} with purse ${formatUsd(newRace.purse)}.`,
+          body: `Added ${newRace.grade} ${newRace.discipline.replace('_', ' ')} race at ${course.name} with purse ${formatUsd(newRace.purse)}.${guestNote}`,
           timestamp: nowIso,
         };
         return {
@@ -5056,6 +5084,53 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     []
   );
 
+  const shuffleSeasonRotation = useCallback((seed?: number): ShuffleRotationResult => {
+    const snap = latestStateRef.current;
+    const result = shuffleNonRepeating48WeekRotation({
+      seasonYear: snap.seasonYear,
+      currentWeek: snap.currentWeek,
+      schedule: snap.schedule,
+      racecourses: snap.racecourses,
+      horses: snap.horses,
+      humans: snap.humans,
+      postTimeSlots: snap.postTimeSlots,
+      broadcastPartners: snap.broadcastPartners,
+      prepSeries: snap.prepSeries,
+      seed,
+    });
+    const nowIso = new Date().toISOString();
+    unlockAudio();
+    playStewardGavel();
+
+    setState((prev) => {
+      const newsEntry: NewsItem = {
+        id: `news_rotation_shuffle_${Date.now()}`,
+        seasonYear: prev.seasonYear,
+        week: prev.currentWeek,
+        category: 'HERITAGE',
+        headline: '48-Week Non-Repeating Rotation Shuffled',
+        body: `Reassigned ${result.reassignedCount} upcoming week(s) across ${result.rotationReport.uniqueVenueCount} unique host venues (${result.rotationReport.guestHostCount} guest-host week(s), ${result.rotationReport.licensedHostCount} licensed).`,
+        timestamp: nowIso,
+      };
+      return {
+        ...prev,
+        schedule: result.schedule,
+        postTimeSlots: result.postTimeSlots,
+        prepSeries: result.prepSeries,
+        prepStandings: result.prepStandings,
+        newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+        lastSavedAt: nowIso,
+      };
+    });
+
+    return result;
+  }, []);
+
+  const rotationReport = useMemo<RotationValidationReport>(
+    () => validateNoRepeatRotation(state.schedule, state.racecourses),
+    [state.schedule, state.racecourses]
+  );
+
   const simulateFullSeason = useCallback((mode: SeasonSimMode): SeasonSimResult => {
     const snap = latestStateRef.current;
     const simResult = simulateRemainingSeason(snap, { mode });
@@ -5088,6 +5163,52 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
 
     return simResult;
   }, []);
+
+  const dismissCrownJumpDigest = useCallback(() => {
+    setLastCrownJumpDigest(null);
+  }, []);
+
+  const simulateNextCrownRace = useCallback(
+    (mode: SeasonSimMode = 'STOP_ON_CRITICAL_BLOCKER'): CrownJumpResult => {
+      const snap = latestStateRef.current;
+      const result = simulateToNextCrownRace(snap, { mode });
+      const nowIso = new Date().toISOString();
+      unlockAudio();
+      playStewardGavel();
+
+      if (!result.noUpcomingCrownFound) {
+        setState((prev) => {
+          const p = result.updatedPatch;
+          const targetLabel = result.targetRace
+            ? `${result.targetRace.name} (W${result.targetRace.week})`
+            : `Week ${p.currentWeek}`;
+          const newsEntry: NewsItem = {
+            id: `news_crown_jump_${result.simulatedSeasonYear}_${p.currentWeek}_${Date.now()}`,
+            seasonYear: p.seasonYear,
+            week: p.currentWeek,
+            category: result.stoppedEarly ? 'STEWARDS' : 'HERITAGE',
+            headline: result.stoppedEarly
+              ? `Crown Fast-Sim Paused at Week ${result.stoppedAtWeek}`
+              : `Arrived at ${targetLabel}`,
+            body: result.stoppedEarly
+              ? result.blockerReason ?? 'Critical steward blocker requires ruling.'
+              : `Advanced ${result.weeksAdvanced} week(s), ran ${result.racesRun} race(s) across ${result.tracksVisited.length} venue(s). Treasury ${result.netTreasuryDeltaUsd >= 0 ? '+' : ''}${formatUsd(result.netTreasuryDeltaUsd)}.`,
+            timestamp: nowIso,
+          };
+          return {
+            ...prev,
+            ...p,
+            newsFeed: [newsEntry, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+            lastSavedAt: nowIso,
+          };
+        });
+      }
+
+      setLastCrownJumpDigest(result);
+      return result;
+    },
+    []
+  );
 
   const registerStudMating = useCallback(
     (params: {
@@ -5366,6 +5487,142 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
     []
   );
 
+  const registerCustomRacecourse = useCallback(
+    (params: {
+      name: string;
+      country: string;
+      homeRegion: TravelRegion;
+      discipline: Discipline;
+      surface: SurfaceType;
+      distancePresetsFurlongs: number[];
+      prestige: 1 | 2 | 3 | 4 | 5;
+      licenseImmediately?: boolean;
+    }): { ok: boolean; course?: Racecourse; error?: string } => {
+      const snap = latestStateRef.current;
+      const trimmedName = params.name.trim();
+      const trimmedCountry = params.country.trim().toUpperCase() || 'USA';
+      if (trimmedName.length < 3) {
+        return { ok: false, error: 'Enter a racecourse name of at least 3 characters.' };
+      }
+      const duplicate = snap.racecourses.some(
+        (c) => c.name.trim().toLowerCase() === trimmedName.toLowerCase()
+      );
+      if (duplicate) {
+        return { ok: false, error: `"${trimmedName}" is already registered in the world catalog.` };
+      }
+
+      const cleanedDistances = Array.from(
+        new Set(
+          params.distancePresetsFurlongs
+            .map((d) => Number(d.toFixed(2)))
+            .filter((d) => Number.isFinite(d) && d >= 1 && d <= 36)
+        )
+      ).sort((a, b) => a - b);
+      if (cleanedDistances.length === 0) {
+        return { ok: false, error: 'Provide at least one valid race distance (1–36 furlongs).' };
+      }
+
+      const licenseFeeUsd = 200_000 + params.prestige * 130_000;
+      const annualAffiliationFeeUsd = 45_000 + params.prestige * 20_000;
+      const wantsLicense = params.licenseImmediately ?? false;
+      if (wantsLicense && snap.treasury < licenseFeeUsd) {
+        return {
+          ok: false,
+          error: `Insufficient treasury to immediately license (${formatUsd(licenseFeeUsd)} required, ${formatUsd(snap.treasury)} available). Uncheck "License Immediately" to register as an available Guest Venue free of charge.`,
+        };
+      }
+
+      const slug = trimmedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 20);
+      const id = `crs_custom_${slug || 'track'}_${Date.now().toString(36)}`;
+      const isTurf = params.surface === 'TURF';
+      const newCourse: Racecourse = {
+        id,
+        name: trimmedName,
+        country: trimmedCountry,
+        discipline: params.discipline,
+        surface: params.surface,
+        weatherForecast: 'CLEAR',
+        currentGoing: isTurf ? 'GOOD' : 'FAST',
+        prestige: params.prestige,
+        pursePool: 1_500_000 + params.prestige * 900_000,
+        maintenanceBudget: 280_000 + params.prestige * 95_000,
+        homeRegion: params.homeRegion,
+        isLicensed: wantsLicense,
+        licenseFeeUsd,
+        annualAffiliationFeeUsd,
+        activeRailOffsetFt: 0,
+        distancePresetsFurlongs: cleanedDistances,
+        telemetry: {
+          racecourseId: id,
+          cushionDepthInches: isTurf ? 3.5 : 3.2,
+          moisturePercent: isTurf ? 17 : 12,
+          penetrometerReading: isTurf ? 3.4 : 2.8,
+          compactionIndex: isTurf ? 44 : 50,
+          lastInspectedWeek: snap.currentWeek,
+        },
+      };
+
+      const baseTotal = Math.round((24_000 + newCourse.prestige * 11_500) / 500) * 500;
+      const general = Math.round(baseTotal * 0.56);
+      const grandstand = Math.round(baseTotal * 0.28);
+      const turfClub = Math.round(baseTotal * 0.11);
+      const suites = Math.max(400, baseTotal - general - grandstand - turfClub);
+      const level = Math.max(1, Math.min(5, Math.round(newCourse.prestige / 1.1)));
+      const hospitalityProfile: VenueHospitalityProfile = {
+        racecourseId: id,
+        totalCapacity: general + grandstand + turfClub + suites,
+        tierCapacities: {
+          GENERAL_ADMISSION: general,
+          GRANDSTAND_RESERVED: grandstand,
+          TURF_CLUB_DINING: turfClub,
+          OWNERS_PRIVATE_SUITES: suites,
+        },
+        avgTicketPriceUsd: {
+          GENERAL_ADMISSION: 24 + level * 4,
+          GRANDSTAND_RESERVED: 78 + level * 14,
+          TURF_CLUB_DINING: 245 + level * 42,
+          OWNERS_PRIVATE_SUITES: 780 + level * 150,
+        },
+        hospitalityUpgradeLevel: level,
+        lastAttendance: 0,
+        lastGateRevenueUsd: 0,
+      };
+
+      const nowIso = new Date().toISOString();
+      unlockAudio();
+      playStewardGavel();
+
+      setState((prev) => {
+        const newsItem: NewsItem = {
+          id: `news_custom_course_${id}`,
+          seasonYear: prev.seasonYear,
+          week: prev.currentWeek,
+          category: 'HERITAGE',
+          headline: wantsLicense
+            ? `Custom Track Licensed: ${trimmedName}`
+            : `Custom Guest Venue Registered: ${trimmedName}`,
+          body: `${trimmedName} (${trimmedCountry} · ${params.discipline.replace('_', ' ')}) added to the global venue pool${wantsLicense ? ` for ${formatUsd(licenseFeeUsd)}` : ' as an unlicensed guest-host track (25% fee split).'}.`,
+          timestamp: nowIso,
+        };
+        return {
+          ...prev,
+          treasury: wantsLicense ? Math.max(0, prev.treasury - licenseFeeUsd) : prev.treasury,
+          racecourses: [...prev.racecourses, newCourse],
+          venueHospitality: [...prev.venueHospitality, hospitalityProfile],
+          newsFeed: [newsItem, ...prev.newsFeed].slice(0, MAX_NEWS_ITEMS),
+          lastSavedAt: nowIso,
+        };
+      });
+
+      return { ok: true, course: newCourse };
+    },
+    []
+  );
+
   const value = useMemo<CommissionerContextValue>(
     () => ({
       ...state,
@@ -5441,11 +5698,18 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       addCustomFixture,
       removeScheduledFixture,
       applySeasonalCalendarPreset,
+      shuffleSeasonRotation,
+      guestHostFeeSplitRate: GUEST_HOST_FEE_SPLIT_RATE,
+      rotationReport,
       simulateFullSeason,
+      simulateNextCrownRace,
+      lastCrownJumpDigest,
+      dismissCrownJumpDigest,
       registerStudMating,
       scheduleTrackMaintenance,
       cancelTrackMaintenance,
       licenseCourse,
+      registerCustomRacecourse,
       storageError,
       clearStorageError,
       saveToSlot,
@@ -5530,11 +5794,17 @@ export const CommissionerProvider: React.FC<CommissionerProviderProps> = ({ chil
       addCustomFixture,
       removeScheduledFixture,
       applySeasonalCalendarPreset,
+      shuffleSeasonRotation,
+      rotationReport,
       simulateFullSeason,
+      simulateNextCrownRace,
+      lastCrownJumpDigest,
+      dismissCrownJumpDigest,
       registerStudMating,
       scheduleTrackMaintenance,
       cancelTrackMaintenance,
       licenseCourse,
+      registerCustomRacecourse,
       storageError,
       clearStorageError,
       saveToSlot,

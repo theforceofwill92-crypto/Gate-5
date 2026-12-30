@@ -12,9 +12,11 @@ import {
   ArrowUpRight,
   Calendar,
   Coins,
+  Crown,
   FastForward,
   Flag,
   Gavel,
+  Globe,
   HeartPulse,
   Play,
   Radio,
@@ -29,6 +31,7 @@ import {
   formatUsdCompact,
 } from '../engine/economyEngine';
 import { buildGuidedInboxSummary } from '../engine/executiveInboxEngine';
+import { findNextCrownRace } from '../engine/seasonSimEngine';
 import type { GuidedInboxItem, InboxNavigationTarget } from '../types/executiveInbox';
 import type { Discipline, RaceGrade, ScheduledRace } from '../types/racing';
 import type { ScenarioId } from '../types/scenarios';
@@ -45,6 +48,8 @@ export interface DashboardViewProps {
   onNavigateToInboxTarget?: (targetViewTab: string, targetEntityId?: string | null) => void;
   onOpenInquiries?: () => void;
   onOpenCourses?: () => void;
+  onOpenCalendar?: () => void;
+  onOpenLicenseTrack?: () => void;
   onChangeScenario?: () => void;
 }
 
@@ -99,6 +104,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateToInboxTarget,
   onOpenInquiries,
   onOpenCourses,
+  onOpenCalendar,
+  onOpenLicenseTrack,
   onChangeScenario,
 }) => {
   const {
@@ -141,11 +148,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     clearOddsAlert,
     autoDeferNonCriticalInboxItems,
     restoreDeferredInboxItems,
+    simulateNextCrownRace,
     simulateFullSeason,
   } = useCommissioner();
 
   const [highlightedInboxId, setHighlightedInboxId] = useState<string | null>(null);
   const [simModalOpen, setSimModalOpen] = useState(false);
+
+  const nextCrownTarget = useMemo(
+    () => findNextCrownRace(schedule, currentWeek, racecourses),
+    [schedule, currentWeek, racecourses]
+  );
 
   const inboxSummary = useMemo(
     () =>
@@ -448,7 +461,84 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-6">
+        {/* Unlocked From Week 1 Quick-Action Bar */}
+        <section
+          aria-label="Season Quick Actions"
+          className="rounded-2xl border border-[#c59b27]/50 bg-[#0f291e] px-4 py-3 text-[#f8f5ee] shadow-sm"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-widest text-[#ddb74b]">
+                <span>Unlocked From Week 1</span>
+                <span className="text-[#f8f5ee]/35">·</span>
+                <span className="text-[#7ad9a8]">{racecourses.length} World Tracks</span>
+              </div>
+              <p className="text-xs text-[#f8f5ee]/80 mt-0.5 truncate">
+                {nextCrownTarget
+                  ? `Next Crown Target: ${nextCrownTarget.name} (W${nextCrownTarget.week} · ${nextCrownTarget.racecourseName})`
+                  : 'All remaining Triple Crown & G1 cards complete for this season.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenCalendar) {
+                    onOpenCalendar();
+                  } else if (onNavigateRoute) {
+                    onNavigateRoute({ routeId: 'CALENDAR' });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#f8f5ee]/30 bg-[#1a4331] px-3 py-2 font-mono text-[11px] font-bold text-[#f8f5ee] hover:border-[#c59b27] transition-colors"
+              >
+                <Calendar className="h-3.5 w-3.5 text-[#ddb74b]" />
+                Edit Calendar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenLicenseTrack) {
+                    onOpenLicenseTrack();
+                  } else if (onOpenCourses) {
+                    onOpenCourses();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#f8f5ee]/30 bg-[#1a4331] px-3 py-2 font-mono text-[11px] font-bold text-[#f8f5ee] hover:border-[#c59b27] transition-colors"
+              >
+                <Globe className="h-3.5 w-3.5 text-[#ddb74b]" />
+                License New Track
+              </button>
+              <button
+                type="button"
+                onClick={() => simulateNextCrownRace('STOP_ON_CRITICAL_BLOCKER')}
+                disabled={!nextCrownTarget}
+                title={
+                  nextCrownTarget
+                    ? `Simulate up to morning of ${nextCrownTarget.name} (Week ${nextCrownTarget.week})`
+                    : 'No upcoming Crown or G1 races left this season'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-mono text-[11px] font-bold transition-colors ${
+                  nextCrownTarget
+                    ? 'border-[#c59b27] bg-[#1a4331] text-[#ddb74b] hover:bg-[#c59b27] hover:text-[#0f291e]'
+                    : 'cursor-not-allowed border-[#f8f5ee]/15 bg-[#091b13] text-[#f8f5ee]/40'
+                }`}
+              >
+                <Crown className="h-3.5 w-3.5" />
+                Sim to Next Crown Race
+              </button>
+              <button
+                type="button"
+                onClick={() => setSimModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#c59b27] px-3.5 py-2 font-mono text-[11px] font-bold text-[#0f291e] hover:bg-[#ddb74b] transition-colors shadow"
+              >
+                <FastForward className="h-3.5 w-3.5" />
+                Sim Entire Season
+              </button>
+            </div>
+          </div>
+        </section>
+
         {/* Active Crisis Banner */}
         {activeCrisis && (
           <section className="rounded-2xl border-2 border-[#8b2635] bg-[#f7e4e7] p-5 shadow-sm">

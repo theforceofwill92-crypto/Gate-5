@@ -1,0 +1,189 @@
+/**
+ * Turf & Track Commissioner — Global Stylesheet & Live Race Ticker Animations
+ * GPU-composited (transform + opacity only) transitions matching the deep hunter
+ * green (#0f291e), ivory parchment (#f8f5ee), and burnished gold (#c59b27) palette.
+ */
+
+:root {
+  --turf-hunter-green: #0f291e;
+  --turf-ivory-parchment: #f8f5ee;
+  --turf-burnished-gold: #c59b27;
+  --turf-burnished-gold-soft: rgba(197, 155, 39, 0.22);
+  --turf-burnished-gold-border: rgba(197, 155, 39, 0.72);
+  --race-ticker-enter-duration: 320ms;
+  --race-ticker-exit-duration: 220ms;
+}
+
+/* -------------------------------------------------------------------------- */
+/* GPU-Composited Live Race Ticker Keyframes (transform & opacity only)        */
+/* -------------------------------------------------------------------------- */
+
+@keyframes race-ticker-slide-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes race-ticker-slide-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+@keyframes race-ticker-fade-in-only {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes race-ticker-fade-out-only {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes race-ticker-gold-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-110%, 0, 0);
+  }
+  25% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.38;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+@keyframes race-ticker-gold-border-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+/* Incoming furlong callouts, lead changes, obstacle/gait alerts, and inquiries */
+.race-ticker-enter {
+  animation-name: race-ticker-slide-in;
+  animation-duration: var(--race-ticker-enter-duration, 320ms);
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+/* Outgoing superseded headline buffered for 220ms exit transition */
+.race-ticker-exit {
+  animation-name: race-ticker-slide-out;
+  animation-duration: var(--race-ticker-exit-duration, 220ms);
+  animation-timing-function: ease-in;
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+/* Static instant state (used when Instant Result skips live playback motion) */
+.race-ticker-static {
+  animation: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Burnished-gold highlight shimmer for lead changes, photo finishes, and inquiries */
+.race-ticker-highlight {
+  position: relative;
+  overflow: hidden;
+  border-color: var(--turf-burnished-gold-border);
+  background-color: rgba(197, 155, 39, 0.12);
+}
+
+.race-ticker-highlight::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--turf-burnished-gold);
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.35;
+  animation: race-ticker-gold-border-pulse 1100ms cubic-bezier(0.22, 1, 0.36, 1) 2 both;
+  will-change: opacity;
+}
+
+.race-ticker-highlight::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 12%,
+    rgba(197, 155, 39, 0.28) 46%,
+    rgba(248, 245, 238, 0.22) 52%,
+    rgba(197, 155, 39, 0.18) 58%,
+    transparent 88%
+  );
+  transform: translate3d(-110%, 0, 0);
+  opacity: 0;
+  animation: race-ticker-gold-sweep 880ms cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  will-change: transform, opacity;
+}
+
+/* Speed-scaling helper classes synced with Race Day playback speed (1x / 2x) */
+.race-ticker-speed-1x {
+  --race-ticker-enter-duration: 320ms;
+}
+
+.race-ticker-speed-2x {
+  --race-ticker-enter-duration: 180ms;
+}
+
+/* Respect user motion preferences: disable translation, keep crisp instant fade */
+@media (prefers-reduced-motion: reduce) {
+  .race-ticker-enter {
+    animation-name: race-ticker-fade-in-only;
+    animation-duration: 120ms;
+    animation-timing-function: linear;
+    transform: none;
+  }
+
+  .race-ticker-exit {
+    animation-name: race-ticker-fade-out-only;
+    animation-duration: 90ms;
+    animation-timing-function: linear;
+    transform: none;
+  }
+
+  .race-ticker-highlight::before {
+    animation: none;
+    opacity: 0.7;
+  }
+
+  .race-ticker-highlight::after {
+    animation: none;
+    opacity: 0;
+    transform: none;
+  }
+}
